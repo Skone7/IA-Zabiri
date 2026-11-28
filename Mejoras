@@ -1,4 +1,4 @@
-Añadir las querys de hunting mas las querys del SOC para que tenga una base de busqueda.
+Añadir las querys de hunting mas las querys del SOC para que tenga una base de busqueda en el diccionario de campos.
 
 Mi recomendación: ahora toca probarlo con una alerta real
 No añadiría más módulos todavía. Tenemos una estructura inicial de ocho módulos. El siguiente paso es comprobar si funcionan en conjunto.
