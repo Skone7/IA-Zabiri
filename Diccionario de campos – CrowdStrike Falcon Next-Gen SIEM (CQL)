@@ -1,0 +1,480 @@
+# Diccionario de campos – CrowdStrike Falcon Next-Gen SIEM (CQL)
+
+**Proyecto:** Funcionamiento IA-Zabiri  
+**Módulo:** CrowdStrike Falcon Next-Gen SIEM  
+**Lenguaje:** CrowdStrike Query Language (CQL)  
+**Objetivo:** Proporcionar al agente IA un diccionario de referencia de campos, estructuras, eventos y convenciones para construir y analizar consultas CQL.
+
+---
+
+# 1. Introducción
+
+CrowdStrike Falcon Next-Gen SIEM utiliza CrowdStrike Query Language (CQL) para consultar, filtrar, correlacionar y analizar eventos de seguridad.
+
+Los campos disponibles dependen del origen de los datos, el tipo de evento, el sensor Falcon, los parsers y las normalizaciones aplicadas.
+
+Es importante diferenciar tres conceptos:
+
+- **Campos nativos Falcon:** campos originales generados por la telemetría de CrowdStrike.
+- **Campos normalizados CPS/ECS:** campos adaptados a estándares comunes de representación de eventos.
+- **Metadata y tags:** campos que permiten identificar, clasificar y contextualizar los eventos.
+
+El agente Zabiri debe conocer estas diferencias para evitar construir consultas con campos inexistentes o incompatibles.
+
+# 2. Clasificación de los campos CQL
+
+Los campos se pueden organizar en cuatro grandes familias:
+
+| Prefijo | Tipo | Función |
+|---|---|---|
+| `@` | Metadata | Información técnica del evento en LogScale. |
+| `#` | Tags | Clasificación, origen y contexto del evento. |
+| `_` | Temporales | Variables y campos auxiliares creados durante una consulta. |
+| Sin prefijo | Campos de datos | Información extraída del evento: usuario, IP, proceso, archivo, etc. |
+
+## 2.1. Campos de metadata (@)
+
+| Campo | Descripción |
+|---|---|
+| `@id` | Identificador único del evento. |
+| `@timestamp` | Fecha y hora del evento. |
+| `@rawstring` | Contenido original del evento. |
+| `@timezone` | Zona horaria asociada al evento, si está disponible. |
+| `@ingesttimestamp` | Momento en que el evento fue ingerido. |
+| `@digesttimestamp` | Momento en que Digest escribió el lote de eventos, si está habilitado. |
+| `@timestamp.nanos` | Precisión adicional del timestamp en nanosegundos. |
+
+**Utilidad para Zabiri:**
+
+- Ordenar cronológicamente los eventos.
+- Reconstruir líneas temporales de incidentes.
+- Identificar retrasos de ingesta.
+- Consultar el contenido original de un evento.
+- Correlacionar eventos por proximidad temporal.
+
+## 2.2. Campos de clasificación (#)
+
+| Campo | Descripción |
+|---|---|
+| `#repo` | Repositorio donde está almacenado el evento. |
+| `#type` | Parser utilizado para procesar el evento. |
+| `#event_simpleName` | Nombre del tipo de evento de telemetría Falcon. |
+| `#event.dataset` | Dataset específico del evento. |
+| `#event.module` | Producto o servicio que genera el evento. |
+| `#event.kind` | Naturaleza del evento. |
+| `#event.category` | Categoría funcional del evento. |
+| `#event.type` | Tipo específico dentro de la categoría. |
+| `#event.outcome` | Resultado de la actividad. |
+| `#event.severity` | Severidad numérica del evento. |
+| `#observer.type` | Tipo de dispositivo o sistema que observa la actividad. |
+| `#Vendor` | Fabricante o proveedor del origen del evento. |
+| `#Cps.version` | Versión del estándar CPS utilizado. |
+| `#ecs.version` | Versión de ECS utilizada por el parser. |
+
+Los campos CPS con prefijo `#` permiten clasificar los eventos. En particular, `#event.severity` utiliza valores de 1 a 100 en el estándar CPS.
+
+# 3. Diccionario de campos normalizados
+
+Los siguientes campos constituyen una referencia basada principalmente en convenciones ECS/CPS. Su presencia debe comprobarse en cada repositorio y tipo de evento.
+
+## 3.1. Host – Identificación del equipo
+
+| Campo | Descripción |
+|---|---|
+| `host.name` | Nombre del equipo. |
+| `host.hostname` | Hostname del dispositivo. |
+| `host.id` | Identificador del host. |
+| `host.ip` | Direcciones IP asociadas al equipo. |
+| `host.mac` | Dirección MAC. |
+| `host.os.name` | Sistema operativo. |
+| `host.os.version` | Versión del sistema operativo. |
+| `host.architecture` | Arquitectura del sistema. |
+
+**Utilidad SOC:**
+- Identificar equipos afectados.
+- Relacionar alertas del mismo dispositivo.
+- Investigar movimientos laterales.
+- Identificar equipos comprometidos.
+
+## 3.2. User – Identidad y usuarios
+
+| Campo | Descripción |
+|---|---|
+| `user.name` | Nombre del usuario. |
+| `user.id` | Identificador del usuario. |
+| `user.domain` | Dominio al que pertenece. |
+| `user.email` | Correo electrónico asociado. |
+| `user.group.name` | Grupo al que pertenece. |
+| `user.target.name` | Usuario objetivo de una operación. |
+| `user.effective.name` | Usuario efectivo bajo el que se ejecuta una acción. |
+
+**Utilidad SOC:**
+- Identificar cuentas involucradas.
+- Detectar actividades anómalas.
+- Investigar accesos sospechosos.
+- Correlacionar actividad entre diferentes equipos.
+
+## 3.3. Process – Procesos
+
+| Campo | Descripción |
+|---|---|
+| `process.name` | Nombre del proceso. |
+| `process.pid` | PID del proceso. |
+| `process.executable` | Ruta del ejecutable. |
+| `process.command_line` | Línea de comandos completa. |
+| `process.args` | Argumentos del proceso. |
+| `process.parent.pid` | PID del proceso padre. |
+| `process.parent.name` | Nombre del proceso padre. |
+| `process.parent.executable` | Ruta del ejecutable padre. |
+| `process.hash.sha256` | Hash SHA-256 del proceso. |
+| `process.hash.md5` | Hash MD5 del proceso. |
+| `process.entity_id` | Identificador único del proceso cuando está disponible. |
+
+**Utilidad SOC:**
+- Investigar ejecución de malware.
+- Detectar PowerShell sospechoso.
+- Identificar procesos hijos anómalos.
+- Analizar cadenas de ejecución.
+- Investigar técnicas MITRE ATT&CK.
+
+## 3.4. File – Archivos
+
+| Campo | Descripción |
+|---|---|
+| `file.name` | Nombre del archivo. |
+| `file.path` | Ruta del archivo. |
+| `file.directory` | Directorio donde se encuentra. |
+| `file.extension` | Extensión. |
+| `file.size` | Tamaño en bytes. |
+| `file.hash.md5` | Hash MD5. |
+| `file.hash.sha1` | Hash SHA-1. |
+| `file.hash.sha256` | Hash SHA-256. |
+| `file.type` | Tipo de archivo. |
+
+**Utilidad SOC:**
+- Identificar archivos maliciosos.
+- Buscar hashes conocidos.
+- Investigar creación y modificación de archivos.
+- Detectar posibles mecanismos de persistencia.
+
+## 3.5. Network – Conexiones de red
+
+| Campo | Descripción |
+|---|---|
+| `source.ip` | IP de origen. |
+| `source.port` | Puerto de origen. |
+| `destination.ip` | IP de destino. |
+| `destination.port` | Puerto de destino. |
+| `source.domain` | Dominio de origen. |
+| `destination.domain` | Dominio de destino. |
+| `network.protocol` | Protocolo de red. |
+| `network.transport` | Transporte utilizado: TCP, UDP, etc. |
+| `network.direction` | Dirección de la comunicación. |
+| `network.bytes` | Bytes transferidos. |
+| `network.packets` | Paquetes transferidos. |
+
+**Utilidad SOC:**
+- Investigar conexiones sospechosas.
+- Identificar comunicaciones externas.
+- Detectar conexiones a IP maliciosas.
+- Analizar posibles comunicaciones C2.
+- Investigar movimientos laterales.
+
+## 3.6. DNS – Resolución de dominios
+
+| Campo | Descripción |
+|---|---|
+| `dns.question.name` | Dominio consultado. |
+| `dns.question.type` | Tipo de consulta DNS. |
+| `dns.response_code` | Código de respuesta DNS. |
+| `dns.answers.name` | Nombre devuelto en la respuesta. |
+| `dns.answers.data` | Datos de la respuesta DNS. |
+
+**Utilidad SOC:**
+- Identificar dominios sospechosos.
+- Detectar consultas DNS anómalas.
+- Investigar dominios relacionados con malware.
+- Detectar posibles técnicas de DNS tunneling.
+
+## 3.7. Event – Eventos y alertas
+
+| Campo | Descripción |
+|---|---|
+| `event.id` | Identificador del evento. |
+| `event.kind` | Naturaleza del evento. |
+| `event.category` | Categoría. |
+| `event.type` | Tipo de actividad. |
+| `event.action` | Acción realizada. |
+| `event.outcome` | Resultado de la actividad. |
+| `event.severity` | Severidad. |
+| `event.reason` | Motivo o explicación. |
+
+## 3.8. Rule – Reglas de detección
+
+| Campo | Descripción |
+|---|---|
+| `rule.id` | Identificador de la regla. |
+| `rule.name` | Nombre de la regla. |
+| `rule.description` | Descripción de la regla. |
+
+## 3.9. Threat – Inteligencia de amenazas
+
+| Campo | Descripción |
+|---|---|
+| `threat.tactic.name` | Táctica MITRE ATT&CK. |
+| `threat.technique.name` | Técnica MITRE ATT&CK. |
+| `threat.indicator.ip` | Indicador IP asociado a una amenaza. |
+| `threat.indicator.file.hash.sha256` | Hash relacionado con un indicador de amenaza. |
+
+## 3.10. Geo y ASN – Información geográfica
+
+| Campo | Descripción |
+|---|---|
+| `source.geo.country_name` | País de origen. |
+| `source.geo.city_name` | Ciudad de origen. |
+| `destination.geo.country_name` | País de destino. |
+| `destination.geo.city_name` | Ciudad de destino. |
+| `source.as.number` | ASN de origen. |
+| `destination.as.number` | ASN de destino. |
+
+# 4. Campos nativos de telemetría Falcon (EDR)
+
+Los eventos generados por Falcon Sensor pueden utilizar nombres de campos diferentes de los campos normalizados ECS/CPS.
+
+Estos son ejemplos de campos nativos habituales:
+
+| Campo nativo | Significado |
+|---|---|
+| `aid` | Identificador del agente Falcon. |
+| `ComputerName` | Nombre del equipo. |
+| `UserName` | Usuario asociado al evento. |
+| `UserSid` | SID del usuario en Windows. |
+| `ImageFileName` | Ruta o nombre de la imagen ejecutada. |
+| `CommandLine` | Línea de comandos. |
+| `ParentProcessId` | Identificador del proceso padre. |
+| `TargetProcessId` | Identificador del proceso objetivo. |
+| `SHA256HashData` | Hash SHA-256. |
+| `MD5HashData` | Hash MD5. |
+| `FileName` | Nombre del archivo. |
+| `FilePath` | Ruta del archivo. |
+| `RemoteAddressIP4` | Dirección IPv4 remota. |
+| `RemotePort` | Puerto remoto. |
+| `LocalAddressIP4` | Dirección IPv4 local. |
+| `LocalPort` | Puerto local. |
+| `Protocol` | Protocolo de comunicación. |
+
+**Importante:** son ejemplos orientativos. No todos aparecen en todos los eventos. Deben verificarse contra los datos reales del repositorio.
+
+# 5. Familias de eventos Falcon
+
+El agente debe identificar primero qué tipo de evento está analizando.
+
+| Familia | Información que debe buscar |
+|---|---|
+| Process Creation | Creación y ejecución de procesos. |
+| Process Rollback | Relaciones entre procesos y actividad previa. |
+| Network Connection | Conexiones de red. |
+| DNS Request | Consultas DNS. |
+| File Creation | Creación de archivos. |
+| File Modification | Modificaciones de archivos. |
+| File Deletion | Eliminaciones. |
+| Registry Modification | Modificaciones del registro Windows. |
+| User Logon | Autenticaciones. |
+| User Logoff | Cierres de sesión. |
+| Service Creation | Creación de servicios. |
+| Scheduled Task | Tareas programadas. |
+| Module Loading | Carga de DLL y módulos. |
+
+## 5.1. Ejemplos de nombres de eventos Falcon
+
+| `#event_simpleName` | Descripción |
+|---|---|
+| `ProcessRollup2` | Información sobre procesos y su contexto. |
+| `NetworkConnectIP4` | Conexiones de red IPv4. |
+| `DnsRequest` | Solicitudes DNS. |
+
+El campo `#event_simpleName` es especialmente importante para filtrar y clasificar la telemetría de Falcon.
+
+# 6. Ejemplos de consultas CQL
+
+Los siguientes ejemplos muestran patrones de consulta para investigar eventos de seguridad.
+
+Deben validarse en el entorno real antes de utilizarlos en producción.
+
+## 6.1. Buscar conexiones de red
+
+```sql
+#event_simpleName = NetworkConnectIP4
+| table([ComputerName, UserName, RemoteAddressIP4, RemotePort])
+```
+
+**Objetivo:** identificar conexiones realizadas desde equipos monitorizados.
+
+## 6.2. Buscar ejecuciones de PowerShell
+
+```sql
+#event_simpleName = ProcessRollup2
+| CommandLine = /powershell/i
+| table([ComputerName, UserName, ImageFileName, CommandLine])
+```
+
+**Objetivo:** identificar ejecuciones de PowerShell y analizar sus argumentos.
+
+## 6.3. Buscar conexiones a una IP concreta
+
+```sql
+#event_simpleName = NetworkConnectIP4
+| RemoteAddressIP4 = "8.8.8.8"
+| table([ComputerName, RemoteAddressIP4, RemotePort])
+```
+
+**Objetivo:** investigar la comunicación con una dirección IP determinada.
+
+## 6.4. Identificar hashes de procesos
+
+```sql
+#event_simpleName = ProcessRollup2
+| SHA256HashData = *
+| table([ComputerName, ImageFileName, SHA256HashData])
+```
+
+**Objetivo:** obtener hashes de los procesos para realizar enriquecimiento e investigación.
+
+# 7. Reglas de utilización del diccionario para Zabiri
+
+El agente debe utilizar este diccionario como una referencia técnica para construir consultas CQL de manera dinámica.
+
+## 7.1. Identificación del evento
+
+Antes de generar una consulta, debe determinar:
+
+- Qué tipo de evento necesita investigar.
+- Qué repositorio contiene la información.
+- Qué origen de datos genera los eventos.
+- Qué campos son relevantes para el análisis.
+
+## 7.2. Selección de campos
+
+Debe seleccionar los campos adecuados según el objetivo de investigación.
+
+Ejemplos:
+
+| Investigación | Campos recomendados |
+|---|---|
+| Ejecución de malware | `ImageFileName`, `CommandLine`, `SHA256HashData` |
+| Conexión sospechosa | `RemoteAddressIP4`, `RemotePort`, `LocalAddressIP4` |
+| Actividad de usuario | `UserName`, `UserSid`, `ComputerName` |
+| Creación de procesos | `ImageFileName`, `ParentProcessId`, `TargetProcessId` |
+| Resolución DNS | Campos DNS disponibles en el evento |
+| Análisis de archivos | `FileName`, `FilePath`, `SHA256HashData` |
+
+## 7.3. Validación de compatibilidad
+
+Antes de ejecutar una consulta, Zabiri debe comprobar:
+
+1. Que el campo existe en el repositorio.
+2. Que el campo pertenece al tipo de evento consultado.
+3. Que el tipo de dato es compatible con el operador utilizado.
+4. Que el nombre del campo está correctamente escrito.
+5. Que el campo no pertenece exclusivamente a otra fuente de datos.
+
+No debe asumir que dos campos con nombres diferentes contienen necesariamente la misma información.
+
+## 7.4. Correlación de eventos
+
+El agente debe poder relacionar:
+
+- Procesos con sus procesos padres.
+- Procesos con usuarios.
+- Procesos con equipos.
+- Procesos con conexiones de red.
+- Conexiones con IP y dominios.
+- Archivos con hashes.
+- Eventos con alertas y detecciones.
+- Actividad con técnicas MITRE ATT&CK.
+
+## 7.5. Optimización de consultas
+
+Zabiri debe:
+
+- Aplicar filtros lo antes posible.
+- Evitar recuperar campos innecesarios.
+- Limitar los resultados cuando sea apropiado.
+- Utilizar intervalos temporales adecuados.
+- Evitar consultas excesivamente amplias.
+- Priorizar campos que permitan correlacionar eventos.
+
+## 7.6. Trazabilidad
+
+Cuando genere una consulta, debe explicar:
+
+- Qué campos ha utilizado.
+- Por qué ha seleccionado esos campos.
+- Qué tipo de evento está investigando.
+- Qué filtros ha aplicado.
+- Qué información espera obtener.
+- Qué limitaciones tiene la consulta.
+
+# 8. Arquitectura recomendada del módulo CQL
+
+Se recomienda mantener el diccionario separado de la documentación de sintaxis.
+
+```text
+Funcionamiento IA-Zabiri/
+│
+├── README.md
+│
+├── 01_Documentacion/
+│   └── Funcionamiento_Agente.md
+│
+├── 02_Modulos/
+│   └── Modulos_Agente.md
+│
+├── 03_CrowdStrike_CQL/
+│   ├── CQL_Diccionario_Campos.md
+│   ├── CQL_Sintaxis_y_Operadores.md
+│   ├── CQL_Eventos_Falcon.md
+│   ├── CQL_Campos_CPS_ECS.md
+│   ├── CQL_Correlacion_Eventos.md
+│   └── CQL_Ejemplos_Consultas.md
+│
+└── 04_Investigacion_SOC/
+    ├── Analisis_Procesos.md
+    ├── Analisis_Red.md
+    ├── Analisis_Identidad.md
+    └── Analisis_Malware.md
+```
+
+# 9. Fuentes y documentación oficial
+
+Consultar estas fuentes para ampliar y verificar la información:
+
+- CrowdStrike Developer Center: https://developer.crowdstrike.com/
+- CrowdStrike Falcon LogScale: https://library.humio.com/
+- CrowdStrike Documentation: https://falcon.crowdstrike.com/documentation/
+- Elastic Common Schema: https://www.elastic.co/guide/en/ecs/current/index.html
+
+La documentación de LogScale es especialmente importante para comprobar la sintaxis CQL, funciones, operadores y campos de metadata.
+
+# 10. Consideraciones finales
+
+Este diccionario constituye una referencia inicial para el módulo de conocimiento CQL de Zabiri.
+
+No debe interpretarse como un inventario exhaustivo ni como una garantía de que todos los campos estén disponibles en cualquier entorno Falcon.
+
+Para conseguir un diccionario realmente operativo, se recomienda complementar esta documentación con un inventario extraído de los repositorios reales de CrowdStrike.
+
+El agente deberá distinguir siempre entre:
+
+1. Campos documentados por CrowdStrike.
+2. Campos normalizados mediante CPS/ECS.
+3. Campos nativos de telemetría Falcon.
+4. Campos realmente disponibles en el entorno SOC.
+
+**Objetivo final:** que Zabiri sea capaz de generar consultas CQL válidas, seleccionar automáticamente los campos adecuados, correlacionar eventos y explicar técnicamente sus investigaciones sin asumir que todos los campos existen en todas las fuentes de datos.
+
+---
+
+**Documento:** CQL_Diccionario_Campos.md  
+**Proyecto:** Funcionamiento IA-Zabiri  
+**Uso:** Base de conocimiento técnica del agente SOC.
