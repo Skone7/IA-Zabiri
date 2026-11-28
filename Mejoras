@@ -1,8 +1,8 @@
 Añadir las querys de hunting mas las querys del SOC para que tenga una base de busqueda en el diccionario de campos.
 
-Mi recomendación: ahora toca probarlo con una alerta real
-No añadiría más módulos todavía. Tenemos una estructura inicial de ocho módulos. El siguiente paso es comprobar si funcionan en conjunto.
+Alimentar al Agente con las querys de Caio y las del SOC.
 
+Mi recomendación: ahora toca probarlo con una alerta real
 Te propongo esta prueba:
 1. Seleccionar una detección real de Falcon NG SIEM.
 2. Guardar el resultado del agente original.
@@ -22,4 +22,5 @@ Yo priorizaría estas cinco capacidades:
 6. Biblioteca de queries de investigación para Falcon NG SIEM
 El bot debería disponer de una biblioteca de hunting patterns que pueda adaptar a cada alerta.
 
-Alimentar al Agente con las querys de Caio y las del SOC.
+
+Como hace Caio para que le pegue el analisis en el case history. para mi skill de Soc-XXX en devin.
