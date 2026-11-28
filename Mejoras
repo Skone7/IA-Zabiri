@@ -10,5 +10,16 @@ Te propongo esta prueba:
 4. Ejecutar el análisis de la misma detección, con el mismo alcance y datos disponibles.
 5. Comparar ambos resultados con el módulo 8.
 Importante: anonimiza nombres de usuarios, IP públicas o privadas sensibles, hostnames, hashes internos y cualquier dato corporativo antes de compartir una detección.
-
 Cuando tengas el primer análisis, podemos utilizarlo para identificar exactamente qué está haciendo mal el agente y mejorar IA-Zabiri sobre problemas reales, no sobre suposiciones.
+
+
+Yo priorizaría estas cinco capacidades:
+1. Alert correlation: encontrar alertas relacionadas por host, usuario, IP, proceso, hash y ventana temporal.
+2. Evidence retrieval: recuperar automáticamente los eventos necesarios para validar las hipótesis.
+3. False-positive reasoning: comparar la actividad con patrones legítimos y baselines.
+4. Investigation queries: generar queries concretas para continuar la investigación.
+5. Quality control: revisar que el informe no invente datos, no confunda sospecha con evidencia y no cierre alertas prematuramente.
+6. Biblioteca de queries de investigación para Falcon NG SIEM
+El bot debería disponer de una biblioteca de hunting patterns que pueda adaptar a cada alerta.
+
+Alimentar al Agente con las querys de Caio y las del SOC.
