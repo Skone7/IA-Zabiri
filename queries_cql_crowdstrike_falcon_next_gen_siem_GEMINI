@@ -1,0 +1,1533 @@
+# 🛡️ Biblioteca Avanzada de Queries CQL — CrowdStrike Falcon® Next-Gen SIEM
+
+> **Propósito:** Repositorio operativo de detección, threat hunting y triage estructurado para analistas SOC y agentes automatizados sobre **Falcon LogScale / Next-Gen SIEM (CQL)**.  
+> **Estándar de campos:** CrowdStrike Parsing Standard (CPS) / Elastic Common Schema (ECS) y campos nativos de telemetría Falcon (`#event_simpleName`).
+
+---
+
+## 📑 Índice por Táctica MITRE ATT&CK & Operaciones SOC
+
+1. [TA0043 - Reconnaissance (Reconocimiento)](#1-ta0043---reconnaissance) (Queries #001 – #006)
+2. [TA0042 - Resource Development (Desarrollo de Recursos)](#2-ta0042---resource-development) (Queries #007 – #011)
+3. [TA0001 - Initial Access (Acceso Inicial)](#3-ta0001---initial-access) (Queries #012 – #021)
+4. [TA0002 - Execution (Ejecución)](#4-ta0002---execution) (Queries #022 – #033)
+5. [TA0003 - Persistence (Persistencia)](#5-ta0003---persistence) (Queries #034 – #044)
+6. [TA0004 - Privilege Escalation (Escalada de Privilegios)](#6-ta0004---privilege-escalation) (Queries #045 – #053)
+7. [TA0005 - Defense Evasion (Evasión de Defensas)](#7-ta0005---defense-evasion) (Queries #054 – #065)
+8. [TA0006 - Credential Access (Acceso a Credenciales)](#8-ta0006---credential-access) (Queries #066 – #075)
+9. [TA0007 - Discovery (Descubrimiento)](#9-ta0007---discovery) (Queries #076 – #083)
+10. [TA0008 - Lateral Movement (Movimiento Lateral)](#10-ta0008---lateral-movement) (Queries #084 – #091)
+11. [TA0009 - Collection & TA0010 - Exfiltration (Recolección y Exfiltración)](#11-ta0009---collection--ta0010---exfiltration) (Queries #092 – #098)
+12. [TA0011 - Command and Control (C2)](#12-ta0011---command-and-control-c2) (Queries #099 – #105)
+13. [TA0040 - Impact (Impacto / Ransomware)](#13-ta0040---impact) (Queries #106 – #111)
+14. [OPS - Salud del SIEM, Correlación y Triage SOC](#14-ops---salud-del-siem-correlación-y-triage-soc) (Queries #112 – #120)
+
+---
+
+## 1. TA0043 - Reconnaissance
+
+### #001 — Escaneo Horizontal de Puertos desde Origen Externo o Interno
+* **MITRE ATT&CK:** `T1046` (Network Service Discovery) / `T1595.001` (Active Scanning: Scanning IP Blocks)
+* **Campos utilizados:** `#event.module`, `source.ip`, `destination.ip`, `destination.port`, `event.action`
+* **Falsos positivos:** Escáneres de vulnerabilidades autorizados (Nessus, Qualys, Rapid7), herramientas de inventario de red o balanceadores.
+* **Lógica de investigación:** Identifica una IP origen que intenta conectar con más de 25 puertos distintos hacia uno o varios destinos en una ventana corta. Excluir subredes de escáneres aprobados mediante `cidr()` o tablas *lookup*.
+```cql
+#event.module=network
+| groupBy([source.ip, destination.ip], function=([count(distinct=destination.port, as=puertos_unicos), count(as=intentos), collect([destination.port], limit=20)]))
+| puertos_unicos >= 25
+| sort(puertos_unicos, order=desc)
+```
+
+### #002 — Enumeración Masiva de Subdominios (DNS NXDOMAIN Spike)
+* **MITRE ATT&CK:** `T1595.002` (Vulnerability Scanning) / `T1590.002` (Gather Victim Network Information: DNS)
+* **Campos utilizados:** `#event.module`, `source.ip`, `dns.question.name`, `dns.response_code`
+* **Falsos positivos:** Aplicaciones legacy mal configuradas, balanceo DNS o comprobaciones de conectividad de navegadores.
+* **Lógica de investigación:** Detecta hosts generando un volumen elevado de respuestas `NXDOMAIN`, típico de fuerza bruta de subdominios (`gobuster`, `amass`, `ffuf`) o DGA.
+```cql
+#event.module=dns dns.response_code="NXDOMAIN"
+| groupBy([source.ip], function=([count(distinct=dns.question.name, as=dominios_inexistentes), count(as=total_nxdomain), collect([dns.question.name], limit=15)]))
+| dominios_inexistentes >= 50
+| sort(dominios_inexistentes, order=desc)
+```
+
+### #003 — Descubrimiento de Directorios Web (Web Fuzzing / HTTP 404 Burst)
+* **MITRE ATT&CK:** `T1595.003` (Wordlist Scanning)
+* **Campos utilizados:** `#event.module`, `source.ip`, `destination.domain`, `url.path`, `http.response.status_code`, `user_agent.original`
+* **Falsos positivos:** Crawlers de motores de búsqueda, monitores sintéticos o enlaces rotos tras un despliegue.
+* **Lógica de investigación:** Agrupa peticiones HTTP con códigos `404` o `403` desde una misma IP origen hacia rutas únicas. Revisar `user_agent.original` para identificar herramientas como `ffuf`, `dirsearch`, `nuclei` o `sqlmap`.
+```cql
+#event.module=http http.response.status_code in [403, 404]
+| groupBy([source.ip, destination.domain, user_agent.original], function=([count(distinct=url.path, as=rutas_unicas), count(as=total_errores)]))
+| rutas_unicas >= 40
+| sort(rutas_unicas, order=desc)
+```
+
+### #004 — Consultas LDAP Anómalas de Enumeración de Dominio (BloodHound / SharpHound)
+* **MITRE ATT&CK:** `T1087.002` (Domain Account) / `T1069.002` (Domain Groups)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `source.ip`, `event.action`, `message`
+* **Falsos positivos:** Herramientas de gestión de Active Directory (ADUC), servidores de aprovisionamiento IAM o agentes de inventario.
+* **Lógica de investigación:** Busca ráfagas de consultas LDAP o ejecución de binarios/scripts asociados a recolección de objetos de AD desde estaciones de trabajo no administrativas.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(SharpHound|BloodHound|Invoke-BloodHound|ldapsearch|adfind)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line])
+```
+
+### #005 — Detección de User-Agents de Escáneres de Seguridad y Reconocimiento
+* **MITRE ATT&CK:** `T1595` (Active Scanning)
+* **Campos utilizados:** `#event.module`, `source.ip`, `destination.ip`, `url.full`, `user_agent.original`
+* **Falsos positivos:** Equipo interno de Red Team o auditorías externas programadas.
+* **Lógica de investigación:** Filtra tráfico WAF/Proxy/Web donde el `User-Agent` coincide con herramientas ofensivas conocidas.
+```cql
+#event.module in ["http", "waf", "proxy"]
+| user_agent.original=/(sqlmap|nikto|nuclei|nmap|masscan|zgrab|gobuster|dirbuster|wpscan|acunetix|netsparker)/i
+| groupBy([source.ip, destination.domain, user_agent.original], function=([count(as=peticiones), collect([url.path], limit=10)]))
+| sort(peticiones, order=desc)
+```
+
+### #006 — Barrido ICMP / Ping Sweep en Segmentos Internos
+* **MITRE ATT&CK:** `T1018` (Remote System Discovery)
+* **Campos utilizados:** `#event.module`, `network.transport`, `source.ip`, `destination.ip`
+* **Falsos positivos:** Sistemas de monitorización (Zabbix, Nagios, PRTG, SolarWinds).
+* **Lógica de investigación:** Identifica un host interno enviando paquetes ICMP hacia más de 30 IPs internas distintas en un corto intervalo.
+```cql
+#event.module=network network.transport="icmp"
+| cidr(source.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])
+| groupBy([source.ip], function=([count(distinct=destination.ip, as=destinos_unicos), count(as=paquetes)]))
+| destinos_unicos >= 30
+| sort(destinos_unicos, order=desc)
+```
+
+---
+
+## 2. TA0042 - Resource Development
+
+### #007 — Conexiones hacia Dominios Recién Registrados o TLD de Alto Riesgo
+* **MITRE ATT&CK:** `T1583.001` (Acquire Infrastructure: Domains)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `dns.question.name`, `destination.ip`
+* **Falsos positivos:** Startups tecnológicas, campañas de marketing legítimas o servicios en la nube recién desplegados.
+* **Lógica de investigación:** Monitoriza consultas DNS hacia TLDs frecuentemente abusados en phishing/C2 (`.zip`, `.mov`, `.top`, `.xyz`, `.click`, `.loan`, `.gq`). Correlacionar con edad del dominio vía Threat Intel.
+```cql
+#event.module=dns
+| dns.question.name=/\.(zip|mov|top|xyz|click|loan|gq|tk|cf|ml|ga)$/i
+| groupBy([dns.question.name, host.name], function=([count(as=consultas), min(@timestamp, as=primera_vez)]))
+| sort(consultas, order=asc)
+```
+
+### #008 — Uso de Servicios de Túneles Inversos (Ngrok, Cloudflare Tunnel, Localtunnel)
+* **MITRE ATT&CK:** `T1583.003` (Virtual Private Server) / `T1572` (Protocol Tunneling)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `dns.question.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Desarrolladores probando webhooks localmente.
+* **Lógica de investigación:** Detecta tanto la resolución DNS de dominios de túneles públicos como la ejecución local de sus clientes en endpoints corporativos.
+```cql
+(#event.module=dns AND dns.question.name=/(ngrok\.io|ngrok-free\.app|trycloudflare\.com|loca\.lt|serveo\.net|bore\.pub)/i)
+OR (#event.module=endpoint AND process.command_line=/(ngrok|cloudflared\s+tunnel|chisel|frpc)/i)
+| table([@timestamp, #event.module, host.name, user.name, dns.question.name, process.name, process.command_line])
+```
+
+### #009 — Descarga de Certificados Autofirmados o Sospechosos en Tráfico TLS
+* **MITRE ATT&CK:** `T1588.004` (Obtain Capabilities: Digital Certificates)
+* **Campos utilizados:** `#event.module`, `source.ip`, `destination.ip`, `destination.port`, `tls.server.subject`, `tls.server.issuer`
+* **Falsos positivos:** Aplicaciones internas, entornos de laboratorio/desarrollo o dispositivos IoT.
+* **Lógica de investigación:** Busca conexiones salientes hacia Internet donde el emisor y el sujeto del certificado TLS son idénticos (autofirmado) o contienen valores por defecto (`Internet Widgits Pty Ltd`, `Kali`, `Metasploit`).
+```cql
+#event.module=tls
+| NOT cidr(destination.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])
+| tls.server.subject=tls.server.issuer OR tls.server.subject=/(Internet Widgits|Metasploit|Cobalt|Empire|localhost)/i
+| table([@timestamp, source.ip, destination.ip, destination.port, tls.server.subject, tls.server.issuer])
+```
+
+### #010 — Acceso a Repositorios Públicos de Payloads o Scripts (GitHub Raw, Pastebin)
+* **MITRE ATT&CK:** `T1588.001` (Obtain Capabilities: Malware) / `T1105` (Ingress Tool Transfer)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `url.full`, `dns.question.name`, `process.name`
+* **Falsos positivos:** Desarrolladores descargando dependencias o scripts de automatización interna.
+* **Lógica de investigación:** Identifica procesos no habituales (como `powershell.exe`, `curl.exe`, `certutil.exe`, `mshta.exe`) conectando directamente a plataformas de alojamiento de texto/código.
+```cql
+#event.module in ["dns", "proxy", "endpoint"]
+| (dns.question.name=/(raw\.githubusercontent\.com|pastebin\.com|hastebin\.com|paste\.ee|ghostbin\.|transfer\.sh)/i
+   OR url.full=/(raw\.githubusercontent\.com|pastebin\.com|transfer\.sh)/i)
+| table([@timestamp, host.name, user.name, process.name, dns.question.name, url.full])
+```
+
+### #011 — Resolución DNS Dinámico (DynDNS / No-IP / DuckDNS)
+* **MITRE ATT&CK:** `T1583.001` (Acquire Infrastructure: Domains) / `T1568` (Dynamic Resolution)
+* **Campos utilizados:** `#event.module`, `host.name`, `source.ip`, `dns.question.name`
+* **Falsos positivos:** Acceso remoto a cámaras IP domésticas o dispositivos personales en redes de invitados.
+* **Lógica de investigación:** Los actores de amenazas emplean proveedores de DNS dinámico gratuitos para alojar infraestructura C2 cambiante.
+```cql
+#event.module=dns
+| dns.question.name=/\.(duckdns\.org|no-ip\.com|no-ip\.org|ddns\.net|dynu\.com|hopto\.org|zapto\.org)$/i
+| groupBy([host.name, source.ip, dns.question.name], function=([count(as=consultas), min(@timestamp, as=inicio), max(@timestamp, as=fin)]))
+| sort(consultas, order=desc)
+```
+
+---
+
+## 3. TA0001 - Initial Access
+
+### #012 — Ejecución de Procesos Hijos Sospechosos desde Aplicaciones de Office
+* **MITRE ATT&CK:** `T1566.001` (Spearphishing Attachment) / `T1204.002` (Malicious File)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.parent.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Complementos legítimos de Excel/Word que invocan scripts internos o automatizaciones corporativas específicas.
+* **Lógica de investigación:** Cualquier aplicación de Microsoft Office (`winword.exe`, `excel.exe`, `powerpnt.exe`, `outlook.exe`, `onenote.exe`) generando intérpretes de comandos o LOLBins es un indicador crítico de macro maliciosa o exploit.
+```cql
+#event.module=endpoint event.category="process"
+| process.parent.name=/^(winword|excel|powerpnt|outlook|onenote|msaccess)\.exe$/i
+| process.name=/^(cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|certutil|bitsadmin|curl|msiexec)\.exe$/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line])
+```
+
+### #013 — Ejecución de Archivos desde Carpetas Temporales de Navegadores o Correo (ISO / LNK / HTML Smuggling)
+* **MITRE ATT&CK:** `T1566.001` (Spearphishing Attachment) / `T1027.006` (HTML Smuggling)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.executable`, `process.command_line`
+* **Falsos positivos:** Instaladores legítimos descargados por el usuario desde `Downloads`.
+* **Lógica de investigación:** Detecta ejecución desde carpetas `INetCache`, `Content.Outlook`, `Temp\7z` o unidades virtuales montadas (`D:\`, `E:\` con archivos `.lnk`, `.vbs`, `.js`, `.bat`).
+```cql
+#event.module=endpoint event.category="process"
+| process.executable=/(\\AppData\\Local\\Microsoft\\Windows\\INetCache\\|\\Content\.Outlook\\|\\AppData\\Local\\Temp\\(Rar\$|7z|Temp1_))/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.executable, process.command_line])
+```
+
+### #014 — Fuerza Bruta Seguida de Inicio de Sesión Exitoso (Password Spraying / Brute Force)
+* **MITRE ATT&CK:** `T1110.001` (Password Guessing) / `T1110.003` (Password Spraying)
+* **Campos utilizados:** `#event.module`, `user.name`, `source.ip`, `event.outcome`, `destination.domain`
+* **Falsos positivos:** Usuarios que olvidaron su contraseña tras un cambio reciente y finalmente la aciertan.
+* **Lógica de investigación:** Correlaciona múltiples fallos de autenticación (`>= 10`) desde una misma IP seguidos de un éxito (`success`) en la misma ventana de análisis.
+```cql
+#event.module=auth
+| groupBy([source.ip, user.name], function=([
+    count(as=fallos, where=[event.outcome="failure"]),
+    count(as=exitos, where=[event.outcome="success"]),
+    min(@timestamp, as=primer_evento),
+    max(@timestamp, as=ultimo_evento)
+  ]))
+| fallos >= 10 AND exitos >= 1
+| sort(fallos, order=desc)
+```
+
+### #015 — Password Spraying Horizontal contra Múltiples Usuarios
+* **MITRE ATT&CK:** `T1110.003` (Password Spraying)
+* **Campos utilizados:** `#event.module`, `source.ip`, `user.name`, `event.outcome`, `user_agent.original`
+* **Falsos positivos:** Proxies corporativos NAT donde múltiples empleados comparten una única IP pública.
+* **Lógica de investigación:** Busca una IP origen fallando autenticación contra al menos 15 cuentas de usuario distintas en un periodo breve, manteniendo pocos intentos por cuenta (evitando el bloqueo).
+```cql
+#event.module=auth event.outcome="failure"
+| groupBy([source.ip], function=([count(distinct=user.name, as=usuarios_distintos), count(as=total_fallos), collect([user.name], limit=15)]))
+| usuarios_distintos >= 15 AND total_fallos <= usuarios_distintos * 3
+| sort(usuarios_distintos, order=desc)
+```
+
+### #016 — Inicio de Sesión desde Ubicaciones Geográficas Atípicas o Viaje Imposible
+* **MITRE ATT&CK:** `T1078` (Valid Accounts)
+* **Campos utilizados:** `#event.module`, `user.name`, `source.ip`, `source.geo.country_name`, `source.geo.city_name`, `event.outcome`
+* **Falsos positivos:** Uso de VPNs comerciales, proxies de navegación segura (Zscaler, Netskope) o roaming internacional.
+* **Lógica de investigación:** Identifica usuarios autenticándose exitosamente desde más de un país dentro de la ventana de búsqueda.
+```cql
+#event.module=auth event.outcome="success"
+| source.geo.country_name=*
+| groupBy([user.name], function=([count(distinct=source.geo.country_name, as=paises_unicos), collect([source.geo.country_name, source.ip, @timestamp])]))
+| paises_unicos >= 2
+| sort(paises_unicos, order=desc)
+```
+
+### #017 — Explotación de Aplicaciones Web Públicas (SQLi / XSS / Path Traversal / RCE)
+* **MITRE ATT&CK:** `T1190` (Exploit Public-Facing Application)
+* **Campos utilizados:** `#event.module`, `source.ip`, `destination.domain`, `url.full`, `http.request.method`, `http.response.status_code`
+* **Falsos positivos:** Pruebas de QA/Pentesting o parámetros de búsqueda legítimos con caracteres especiales.
+* **Lógica de investigación:** Inspecciona URIs en logs de servidores web/WAF/balanceadores en busca de patrones clásicos de inyección o traversal con respuestas HTTP 200.
+```cql
+#event.module in ["http", "waf", "web"]
+| url.full=/(\.\.\/|\.\.\\|union\+select|union%20select|\/etc\/passwd|cmd\.exe|\/bin\/sh|\$\{jndi:|xp_cmdshell)/i
+| table([@timestamp, source.ip, destination.domain, http.request.method, http.response.status_code, url.full])
+```
+
+### #018 — Ejecución de Procesos Hijos desde Servidores Web (Webshell Detection)
+* **MITRE ATT&CK:** `T1505.003` (Server Software Component: Web Shell) / `T1190`
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.parent.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Scripts de despliegue CI/CD automatizados ejecutados por el servicio web.
+* **Lógica de investigación:** Un proceso servidor web (`w3wp.exe`, `httpd`, `nginx`, `tomcat`, `php-fpm`, `node`) nunca debería ejecutar shells del sistema (`cmd.exe`, `powershell.exe`, `/bin/sh`, `bash`, `whoami`).
+```cql
+#event.module=endpoint event.category="process"
+| process.parent.name=/^(w3wp\.exe|httpd|nginx|apache2|tomcat.*|php-fpm|java|iisexpress\.exe)$/i
+| process.name=/^(cmd\.exe|powershell\.exe|pwsh\.exe|sh|bash|dash|zsh|whoami|id|uname|curl|wget|net\.exe|nltest\.exe)$/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line])
+```
+
+### #019 — Consentimiento de Aplicaciones OAuth Maliciosas (Illicit Consent Grant)
+* **MITRE ATT&CK:** `T1528` (Steal Application Access Token) / `T1566.002` (Spearphishing Link)
+* **Campos utilizados:** `#event.module`, `user.name`, `source.ip`, `event.action`, `message`
+* **Falsos positivos:** Integraciones SaaS aprobadas por administradores de TI.
+* **Lógica de investigación:** Monitoriza registros de Entra ID / Google Workspace donde un usuario concede permisos elevados (`Mail.Read`, `Files.Read.All`, `offline_access`) a una aplicación de terceros no verificada.
+```cql
+#event.module in ["azure", "o365", "entra_id", "gworkspace"]
+| event.action=/(Consent to application|Add app role assignment|OAuth2PermissionGrant)/i
+| table([@timestamp, user.name, source.ip, event.action, message])
+```
+
+### #020 — Acceso a Buzones de Correo mediante Protocolos Legacy (IMAP / POP3 / SMTP Auth)
+* **MITRE ATT&CK:** `T1078.004` (Cloud Accounts) / `T1114.002` (Remote Email Collection)
+* **Campos utilizados:** `#event.module`, `user.name`, `source.ip`, `network.protocol`, `event.outcome`
+* **Falsos positivos:** Clientes de correo antiguos o impresoras multifunción autorizadas.
+* **Lógica de investigación:** Los protocolos legacy suelen omitir controles MFA y son aprovechados en ataques de *credential stuffing* o *password spraying* contra Microsoft 365.
+```cql
+#event.module in ["auth", "o365", "entra_id"]
+| network.protocol=/^(imap|pop3|smtp|exchange activesync)$/i
+| event.outcome="success"
+| groupBy([user.name, source.ip, network.protocol], function=([count(as=logins), min(@timestamp, as=primero)]))
+| sort(logins, order=desc)
+```
+
+### #021 — Creación de Reglas de Reenvío o Eliminación Automática de Correo (BEC)
+* **MITRE ATT&CK:** `T1114.003` (Email Forwarding Rule) / `T1564.008` (Email Hiding Rules)
+* **Campos utilizados:** `#event.module`, `user.name`, `source.ip`, `event.action`, `message`
+* **Falsos positivos:** Usuarios configurando reenvíos internos durante vacaciones.
+* **Lógica de investigación:** Detecta creación o modificación de reglas de bandeja de entrada (`New-InboxRule`, `Set-InboxRule`) que mueven correos a `RSS Feeds` o `Deleted Items`, o los reenvían fuera de la organización.
+```cql
+#event.module in ["o365", "exchange", "gworkspace"]
+| event.action=/(New-InboxRule|Set-InboxRule|UpdateInboxRules|CreateForwardingAddress)/i
+| table([@timestamp, user.name, source.ip, event.action, message])
+```
+
+---
+
+## 4. TA0002 - Execution
+
+### #022 — Ejecución de PowerShell Ofuscado o Codificado en Base64
+* **MITRE ATT&CK:** `T1059.001` (PowerShell) / `T1027` (Obfuscated Files or Information)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Scripts administrativos de SCCM, Intune o herramientas RMM que emplean `-EncodedCommand`.
+* **Lógica de investigación:** Busca parámetros de codificación (`-enc`, `-e`, `-EncodedCommand`), ejecución oculta (`-w hidden`), bypass de políticas o descarga en memoria (`IEX`, `DownloadString`).
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^(powershell|pwsh)\.exe$/i
+| process.command_line=/(\s-(e|ec|en|enc|enco|encod|encodedcommand)\s+|\b(FromBase64String|Invoke-Expression|IEX|DownloadString|DownloadFile|Net\.WebClient)\b)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #023 — Abuso de MSHTA para Ejecución Remota de Código
+* **MITRE ATT&CK:** `T1218.005` (System Binary Proxy Execution: Mshta)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.parent.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Aplicaciones empresariales heredadas basadas en HTA.
+* **Lógica de investigación:** `mshta.exe` ejecutando URLs (`http://`, `https://`) o scripts en línea (`vbscript:`, `javascript:`) es una técnica clásica de entrega de malware.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^mshta\.exe$/i
+| process.command_line=/(http:\/\/|https:\/\/|vbscript:|javascript:|about:)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #024 — Ejecución Sospechosa de Rundll32 sin Parámetros Estándar o con Scripts
+* **MITRE ATT&CK:** `T1218.011` (System Binary Proxy Execution: Rundll32)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.parent.name`, `process.command_line`
+* **Falsos positivos:** Instaladores de drivers o paneles de control de Windows.
+* **Lógica de investigación:** Detecta `rundll32.exe` invocando `javascript:`, `mshtml`, `comsvcs.dll` (volcado de LSASS) o DLLs ubicadas en carpetas de usuario/temporales.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^rundll32\.exe$/i
+| process.command_line=/(javascript:|mshtml|comsvcs\.dll|url\.dll|zipfldr\.dll|\\AppData\\|\\Temp\\|\\ProgramData\\)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #025 — Abuso de Regsvr32 (Squiblydoo / Carga Remota de Scriptlets)
+* **MITRE ATT&CK:** `T1218.010` (System Binary Proxy Execution: Regsvr32)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.command_line`
+* **Falsos positivos:** Registro de componentes COM durante instalaciones de software.
+* **Lógica de investigación:** Busca el uso de `/i:http` con `scrobj.dll` para descargar y ejecutar código remoto sin tocar disco.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^regsvr32\.exe$/i
+| process.command_line=/(\/i:http|-i:http|scrobj\.dll|\\AppData\\|\\Temp\\)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #026 — Ejecución Remota mediante WMI (`wmic.exe process call create`)
+* **MITRE ATT&CK:** `T1047` (Windows Management Instrumentation)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.parent.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Herramientas de gestión de sistemas (SCCM) o scripts de administración.
+* **Lógica de investigación:** Identifica tanto la invocación de `wmic` para crear procesos como hijos directos de `wmiprvse.exe` ejecutando intérpretes de comandos.
+```cql
+#event.module=endpoint event.category="process"
+| (process.name=/^wmic\.exe$/i AND process.command_line=/process\s+call\s+create/i)
+  OR (process.parent.name=/^wmiprvse\.exe$/i AND process.name=/^(cmd|powershell|pwsh|mshta|rundll32|regsvr32)\.exe$/i)
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line])
+```
+
+### #027 — Ejecución de Scripts VBS / JScript desde Directorios No Estándar
+* **MITRE ATT&CK:** `T1059.005` (Visual Basic) / `T1059.007` (JavaScript)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Scripts de inicio de sesión GPO (`\\domain\SYSVOL\...`).
+* **Lógica de investigación:** Detecta `wscript.exe` o `cscript.exe` ejecutando archivos desde carpetas temporales, descargas o perfiles de usuario.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^(wscript|cscript)\.exe$/i
+| process.command_line=/(\\Users\\|\\Temp\\|\\ProgramData\\|\.vbs|\.vbe|\.js|\.jse|\.wsf)/i
+| NOT process.command_line=/\\SYSVOL\\/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #028 — Descarga y Ejecución mediante Certutil (LOLBin Abuse)
+* **MITRE ATT&CK:** `T1105` (Ingress Tool Transfer) / `T1140` (Deobfuscate/Decode Files)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Scripts de gestión de certificados PKI internos.
+* **Lógica de investigación:** `certutil.exe` con `-urlcache`, `-split` o `-decode` se utiliza habitualmente para descargar payloads y decodificar archivos Base64.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^certutil\.exe$/i
+| process.command_line=/(urlcache|split|verifyctl|-decode|-decodehex)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #029 — Ejecución de Binarios mediante MSIEXEC desde URL Remota
+* **MITRE ATT&CK:** `T1218.007` (System Binary Proxy Execution: Msiexec)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Despliegues de software empresarial desde repositorios internos confiables.
+* **Lógica de investigación:** Busca instalaciones silenciosas (`/q`, `/qn`) apuntando directamente a una dirección HTTP/HTTPS externa.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^msiexec\.exe$/i
+| process.command_line=/(http:\/\/|https:\/\/)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #030 — Abuso de Bitsadmin para Transferencia y Ejecución de Archivos
+* **MITRE ATT&CK:** `T1197` (BITS Jobs)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Procesos de actualización legacy de Windows.
+* **Lógica de investigación:** Detecta comandos `bitsadmin` con `/transfer`, `/addfile` o `/setnotifycmdline`.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^bitsadmin\.exe$/i
+| process.command_line=/(\/transfer|\/addfile|\/setnotifycmdline|http:\/\/|https:\/\/)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #031 — Ejecución de Comandos en Linux/macOS mediante `curl | sh` o `wget | bash`
+* **MITRE ATT&CK:** `T1059.004` (Unix Shell) / `T1105` (Ingress Tool Transfer)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Administradores instalando paquetes oficiales (ej. Homebrew, Docker) en entornos de desarrollo.
+* **Lógica de investigación:** Identifica descarga directa encadenada a un intérprete de shell en sistemas Unix/Linux.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(curl|wget)\s+.*\|\s*(sh|bash|zsh|python|perl)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #032 — Ejecución de Shell Interactiva desde Python / Perl / Ruby / PHP
+* **MITRE ATT&CK:** `T1059.006` (Python)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Scripts de automatización DevOps legítimos.
+* **Lógica de investigación:** Detecta invocaciones de `pty.spawn`, `socket`, `subprocess` o `os.system` en líneas de comandos típicas de reverse shells.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^(python|python3|perl|ruby|php)$/i
+| process.command_line=/(pty\.spawn|socket\.socket|subprocess\.call|\/bin\/sh|\/bin\/bash|fsockopen)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #033 — Ejecución de Binarios desde `/tmp`, `/dev/shm` o `/var/tmp` en Linux
+* **MITRE ATT&CK:** `T1059.004` (Unix Shell)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.executable`, `process.command_line`
+* **Falsos positivos:** Instaladores temporales de software o compilaciones en servidores CI/CD.
+* **Lógica de investigación:** Los directorios escribibles por cualquier usuario (`/tmp`, `/dev/shm`) son el destino preferido para payloads tras explotar un servicio Linux.
+```cql
+#event.module=endpoint event.category="process"
+| process.executable=/^(\/tmp\/|\/dev\/shm\/|\/var\/tmp\/)/
+| table([@timestamp, host.name, user.name, process.parent.name, process.executable, process.command_line])
+```
+
+---
+
+## 5. TA0003 - Persistence
+
+### #034 — Creación o Modificación de Tareas Programadas (`schtasks.exe`)
+* **MITRE ATT&CK:** `T1053.005` (Scheduled Task/Job: Scheduled Task)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Instaladores de software (Chrome, Edge, Zoom) o scripts de mantenimiento corporativo.
+* **Lógica de investigación:** Filtra creación de tareas (`/create`) que apuntan a intérpretes de scripts o rutas de usuario/temporales.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^schtasks\.exe$/i
+| process.command_line=/\/create/i
+| process.command_line=/(powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32|\\AppData\\|\\Temp\\|\\ProgramData\\)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #035 — Creación de Nuevos Servicios de Windows (`sc.exe` / PowerShell)
+* **MITRE ATT&CK:** `T1543.003` (Create or Modify System Process: Windows Service)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Instalación de agentes corporativos o actualizaciones de software.
+* **Lógica de investigación:** Detecta comandos `sc create` o `New-Service` configurando binarios en rutas no estándar o ejecutando comandos en línea (`cmd.exe /c`).
+```cql
+#event.module=endpoint event.category="process"
+| (process.name=/^sc\.exe$/i AND process.command_line=/create/i AND process.command_line=/binPath=/i)
+  OR (process.command_line=/New-Service/i)
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #036 — Modificación de Claves de Registro Run / RunOnce
+* **MITRE ATT&CK:** `T1547.001` (Boot or Logon Autostart Execution: Registry Run Keys)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `registry.path`, `registry.value`, `registry.data.strings`
+* **Falsos positivos:** Aplicaciones de usuario (Teams, OneDrive, Slack) configurando inicio automático.
+* **Lógica de investigación:** Monitoriza modificaciones en claves `CurrentVersion\Run` y `RunOnce`, priorizando valores que apunten a scripts o carpetas temporales.
+```cql
+#event.module=endpoint event.category="registry"
+| registry.path=/\\Software\\Microsoft\\Windows\\CurrentVersion\\(Run|RunOnce|RunServices)/i
+| table([@timestamp, host.name, user.name, process.name, registry.path, registry.value, registry.data.strings])
+```
+
+### #037 — Persistencia mediante Suscripción de Eventos WMI Permanentes
+* **MITRE ATT&CK:** `T1546.003` (Event Triggered Execution: Windows Management Instrumentation Event Subscription)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Agentes de gestión empresarial como SCCM.
+* **Lógica de investigación:** Detecta creación de `__EventFilter`, `__EventConsumer` (`CommandLineEventConsumer`, `ActiveScriptEventConsumer`) o `__FilterToConsumerBinding`.
+```cql
+#event.module=endpoint
+| process.command_line=/(__EventFilter|__EventConsumer|CommandLineEventConsumer|ActiveScriptEventConsumer|__FilterToConsumerBinding)/i
+| table([@timestamp, host.name, user.name, process.name, process.command_line])
+```
+
+### #038 — Modificación de Archivos en Carpeta Startup de Windows
+* **MITRE ATT&CK:** `T1547.001` (Startup Folder)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `file.path`, `file.name`, `process.name`
+* **Falsos positivos:** Instaladores autorizados creando accesos directos legítimos.
+* **Lógica de investigación:** Alerta cuando se escriben archivos `.lnk`, `.bat`, `.vbs`, `.exe` o `.ps1` en `Start Menu\Programs\Startup`.
+```cql
+#event.module=endpoint event.category="file"
+| file.path=/\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\/i
+| table([@timestamp, host.name, user.name, process.name, file.name, file.path])
+```
+
+### #039 — Creación de Cuentas Locales o de Dominio Sospechosas
+* **MITRE ATT&CK:** `T1136.001` (Local Account) / `T1136.002` (Domain Account)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`, `event.code`
+* **Falsos positivos:** Procesos de aprovisionamiento de TI o scripts de alta de empleados.
+* **Lógica de investigación:** Combina comandos CLI (`net user /add`, `New-LocalUser`, `useradd`) con eventos de auditoría de Windows (`4720`).
+```cql
+(#event.module=endpoint AND process.command_line=/(net(\.exe)?\s+user\s+.*\/add|New-LocalUser|useradd\s+|adduser\s+)/i)
+OR (#event.module=auth AND event.code="4720")
+| table([@timestamp, host.name, user.name, process.name, process.command_line, message])
+```
+
+### #040 — Secuestro de Ejecución mediante Image File Execution Options (IFEO) / Debugger
+* **MITRE ATT&CK:** `T1546.012` (Image File Execution Options Injection)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `registry.path`, `registry.value`, `registry.data.strings`
+* **Falsos positivos:** Herramientas de depuración de desarrolladores (Visual Studio, WinDbg, Process Explorer).
+* **Lógica de investigación:** Detecta configuración del valor `Debugger` en claves IFEO (ej. `sethc.exe`, `utilman.exe`, `osk.exe`) para obtener backdoors de accesibilidad o persistencia.
+```cql
+#event.module=endpoint event.category="registry"
+| registry.path=/\\Image File Execution Options\\/i
+| registry.value=/^(Debugger|GlobalFlag)$/i
+| table([@timestamp, host.name, user.name, process.name, registry.path, registry.value, registry.data.strings])
+```
+
+### #041 — Modificación de Crontab o Timers de Systemd en Linux
+* **MITRE ATT&CK:** `T1053.003` (Cron) / `T1053.006` (Systemd Timers)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`, `file.path`
+* **Falsos positivos:** Despliegues automatizados de Ansible/Puppet/Chef o tareas de backup programadas.
+* **Lógica de investigación:** Vigila ejecución de `crontab -e` o escritura directa en `/etc/cron*`, `/var/spool/cron/` y `/etc/systemd/system/*.timer`.
+```cql
+#event.module=endpoint
+| (process.name="crontab" AND process.command_line=/-e/)
+  OR (file.path=/^(\/etc\/cron|\/var\/spool\/cron|\/etc\/systemd\/system\/.*\.timer)/)
+| table([@timestamp, host.name, user.name, process.name, process.command_line, file.path])
+```
+
+### #042 — Adición de Claves SSH Autorizadas (`authorized_keys`)
+* **MITRE ATT&CK:** `T1098.004` (SSH Authorized Keys)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `file.path`, `process.name`, `process.command_line`
+* **Falsos positivos:** Herramientas de gestión de configuración o usuarios configurando acceso SSH inicial.
+* **Lógica de investigación:** Cualquier modificación de `~/.ssh/authorized_keys` por un proceso no habitual o en servidores críticos debe auditarse.
+```cql
+#event.module=endpoint
+| file.path=/\.ssh\/authorized_keys$/ OR process.command_line=/authorized_keys/
+| table([@timestamp, host.name, user.name, process.name, file.path, process.command_line])
+```
+
+### #043 — Modificación de Perfiles de PowerShell (`profile.ps1`)
+* **MITRE ATT&CK:** `T1546.013` (PowerShell Profile)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `file.path`, `process.name`
+* **Falsos positivos:** Administradores personalizando su entorno de consola (Oh My Posh, alias).
+* **Lógica de investigación:** Los perfiles de PowerShell se ejecutan automáticamente cada vez que el usuario inicia una sesión interactiva.
+```cql
+#event.module=endpoint event.category="file"
+| file.path=/(Microsoft\.PowerShell_profile\.ps1|profile\.ps1)$/i
+| table([@timestamp, host.name, user.name, process.name, file.path])
+```
+
+### #044 — Instalación de Extensiones Sospechosas en Navegadores
+* **MITRE ATT&CK:** `T1176` (Browser Extensions)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `registry.path`, `file.path`
+* **Falsos positivos:** Despliegues corporativos por GPO de gestores de contraseñas o DLP.
+* **Lógica de investigación:** Monitoriza claves de registro de instalación forzada de extensiones (`ExtensionInstallForcelist`) en Chrome/Edge.
+```cql
+#event.module=endpoint event.category="registry"
+| registry.path=/\\Policies\\(Google\\Chrome|Microsoft\\Edge)\\ExtensionInstallForcelist/i
+| table([@timestamp, host.name, user.name, process.name, registry.path, registry.data.strings])
+```
+
+---
+
+## 6. TA0004 - Privilege Escalation
+
+### #045 — Adición de Usuarios a Grupos Privilegiados (Domain Admins / Administrators)
+* **MITRE ATT&CK:** `T1098` (Account Manipulation) / `T1078.002`
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.command_line`, `event.code`, `message`
+* **Falsos positivos:** Cambios aprobados por tickets de soporte de identidad (IAM).
+* **Lógica de investigación:** Detecta tanto comandos locales (`net localgroup administrators ... /add`) como eventos de seguridad de Windows (`4728`, `4732`, `4756`).
+```cql
+(#event.module=endpoint AND process.command_line=/(net(\.exe)?\s+(local)?group\s+.*(administrators|domain admins|enterprise admins).*\/add|Add-LocalGroupMember|Add-ADGroupMember)/i)
+OR (#event.module=auth AND event.code in ["4728", "4732", "4756"])
+| table([@timestamp, host.name, user.name, event.code, process.command_line, message])
+```
+
+### #046 — Bypass de UAC mediante Abuso de `fodhelper.exe`, `eventvwr.exe` o `computerdefaults.exe`
+* **MITRE ATT&CK:** `T1548.002` (Abuse Elevation Control Mechanism: Bypass User Account Control)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.parent.name`, `process.name`, `registry.path`
+* **Falsos positivos:** Prácticamente nulos en entornos de producción estándar.
+* **Lógica de investigación:** Estos binarios auto-elevados consultan claves `ms-settings\Shell\Open\command` en `HKCU`. Si generan procesos hijos como `cmd.exe` o `powershell.exe`, es un bypass de UAC confirmado.
+```cql
+#event.module=endpoint
+| (process.parent.name=/^(fodhelper|computerdefaults|eventvwr|sdclt|slui)\.exe$/i AND process.name=/^(cmd|powershell|pwsh|mshta|rundll32)\.exe$/i)
+  OR (registry.path=/\\Software\\Classes\\(ms-settings|mscfile)\\Shell\\Open\\command/i)
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line, registry.path])
+```
+
+### #047 — Abuso de Privilegios de Token (`SeImpersonatePrivilege` / Potato Exploits)
+* **MITRE ATT&CK:** `T1134.001` (Access Token Manipulation: Token Impersonation/Theft)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.parent.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Nulos.
+* **Lógica de investigación:** Detecta ejecución de herramientas de escalada de privilegios desde cuentas de servicio (`IIS APPPOOL`, `NETWORK SERVICE`, `LOCAL SERVICE`) hacia `SYSTEM`.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(JuicyPotato|PrintSpoofer|GodPotato|SweetPotato|RoguePotato|SeImpersonatePrivilege)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line])
+```
+
+### #048 — Modificación de Permisos SUID/SGID en Linux (`chmod +s` / `chmod 4755`)
+* **MITRE ATT&CK:** `T1548.001` (Setuid and Setgid)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Instalación de paquetes del sistema mediante `apt`/`yum`/`dnf`.
+* **Lógica de investigación:** Establecer el bit SUID en binarios permite ejecutarlos con permisos del propietario (generalmente `root`).
+```cql
+#event.module=endpoint event.category="process"
+| process.name="chmod"
+| process.command_line=/(\+s|u\+s|\b[2467][0-7]{3}\b)/
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #049 — Abuso de `sudo` o Modificación del Archivo `/etc/sudoers`
+* **MITRE ATT&CK:** `T1548.003` (Sudo and Sudo Caching)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`, `file.path`
+* **Falsos positivos:** Administración rutinaria de servidores Linux por personal autorizado.
+* **Lógica de investigación:** Vigila escritura directa en `/etc/sudoers` o `/etc/sudoers.d/` sin usar `visudo`, así como fallos repetidos de `sudo` por usuarios no autorizados.
+```cql
+#event.module=endpoint
+| file.path=/^\/etc\/sudoers(\.d\/.*)?$/ OR process.command_line=/NOPASSWD:\s*ALL/
+| table([@timestamp, host.name, user.name, process.name, process.command_line, file.path])
+```
+
+### #050 — Detección de Kerberoasting (Solicitud Masiva de Tickets TGS con Cifrado RC4)
+* **MITRE ATT&CK:** `T1558.003` (Steal or Forge Kerberos Tickets: Kerberoasting)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `source.ip`, `event.code`, `message`
+* **Falsos positivos:** Cuentas de servicio legítimas o escáneres de inventario de AD.
+* **Lógica de investigación:** Busca eventos de controlador de dominio `4769` con tipo de cifrado `0x17` (RC4-HMAC) solicitados en volumen por un mismo usuario hacia múltiples SPNs.
+```cql
+#event.module=auth event.code="4769"
+| message=/0x17/
+| NOT user.name=/\$$/
+| groupBy([user.name, source.ip], function=([count(as=tickets_rc4), count(distinct=message, as=spns_unicos)]))
+| tickets_rc4 >= 10
+| sort(tickets_rc4, order=desc)
+```
+
+### #051 — Detección de AS-REP Roasting (Pre-autenticación Kerberos Deshabilitada)
+* **MITRE ATT&CK:** `T1558.004` (AS-REP Roasting)
+* **Campos utilizados:** `#event.module`, `user.name`, `source.ip`, `event.code`, `message`
+* **Falsos positivos:** Aplicaciones legacy que requieren desactivar la pre-autenticación Kerberos.
+* **Lógica de investigación:** Monitoriza eventos `4768` (TGT Request) donde el tipo de pre-autenticación es `0` y el cifrado es `0x17`.
+```cql
+#event.module=auth event.code="4768"
+| message=/Pre-Authentication Type:\s*0\b/ AND message=/0x17/
+| table([@timestamp, user.name, source.ip, message])
+```
+
+### #052 — Inyección de Procesos en Binarios del Sistema (`svchost.exe`, `explorer.exe`, `lsass.exe`)
+* **MITRE ATT&CK:** `T1055` (Process Injection)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.target.name`, `event.action`
+* **Falsos positivos:** Antivirus, herramientas de accesibilidad o soluciones DLP que inyectan DLLs de monitorización.
+* **Lógica de investigación:** Filtra eventos de creación de hilos remotos (`CreateRemoteThread`) o apertura de procesos con permisos de escritura hacia procesos críticos del sistema.
+```cql
+#event.module=endpoint
+| event.action=/(CreateRemoteThread|ProcessInjection|OpenProcess)/i
+| process.target.name=/^(lsass|svchost|winlogon|csrss|services|explorer)\.exe$/i
+| table([@timestamp, host.name, user.name, process.name, process.target.name, event.action])
+```
+
+### #053 — Secuestro de Orden de Búsqueda de DLL (DLL Search Order Hijacking)
+* **MITRE ATT&CK:** `T1574.001` (Hijack Execution Flow: DLL Search Order Hijacking)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `file.path`, `file.name`
+* **Falsos positivos:** Aplicaciones portables que cargan sus propias librerías desde carpetas de usuario.
+* **Lógica de investigación:** Detecta binarios legítimos de Windows cargando DLLs desde directorios escribibles por usuarios (`\Users\`, `\ProgramData\`, `\Temp\`).
+```cql
+#event.module=endpoint event.category="library"
+| process.executable=/^C:\\Windows\\System32\\/i
+| file.path=/(\\Users\\|\\ProgramData\\|\\Temp\\)/i
+| table([@timestamp, host.name, user.name, process.name, file.name, file.path])
+```
+
+---
+
+## 7. TA0005 - Defense Evasion
+
+### #054 — Limpieza de Registros de Eventos de Windows (`wevtutil` / `Clear-EventLog`)
+* **MITRE ATT&CK:** `T1070.001` (Indicator Removal: Clear Windows Event Logs)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`, `event.code`
+* **Falsos positivos:** Scripts de mantenimiento de rotación de logs muy poco habituales.
+* **Lógica de investigación:** Detecta el borrado deliberado de registros de auditoría (`Security`, `System`, `PowerShell`) tanto por línea de comandos como por el evento `1102` / `104`.
+```cql
+(#event.module=endpoint AND process.command_line=/(wevtutil(\.exe)?\s+(cl|clear-log)|Clear-EventLog|Remove-EventLog)/i)
+OR (event.code in ["1102", "104"])
+| table([@timestamp, host.name, user.name, event.code, process.name, process.command_line])
+```
+
+### #055 — Deshabilitación de Windows Defender o Servicios de Seguridad
+* **MITRE ATT&CK:** `T1562.001` (Impair Defenses: Disable or Modify Tools)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Administradores de sistemas durante migraciones de plataforma EDR/AV.
+* **Lógica de investigación:** Busca comandos PowerShell (`Set-MpPreference`, `Add-MpPreference`) o modificaciones de registro que desactivan la protección en tiempo real o añaden exclusiones globales (`C:\`).
+```cql
+#event.module=endpoint
+| process.command_line=/(Set-MpPreference|Add-MpPreference|DisableRealtimeMonitoring|DisableBehaviorMonitoring|ExclusionPath|sc\s+(stop|config)\s+WinDefend)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line])
+```
+
+### #056 — Deshabilitación o Modificación de Reglas del Firewall del Host
+* **MITRE ATT&CK:** `T1562.004` (Impair Defenses: Disable or Modify System Firewall)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Scripts de aprovisionamiento o instalación de software de servidor.
+* **Lógica de investigación:** Detecta desactivación de perfiles de firewall (`netsh advfirewall set allprofiles state off`) o detención de `ufw`/`iptables`/`firewalld` en Linux.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(netsh\s+advfirewall\s+set\s+.*state\s+off|Set-NetFirewallProfile\s+.*-Enabled\s+False|ufw\s+disable|systemctl\s+(stop|disable)\s+(firewalld|iptables)|iptables\s+-F)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #057 — Manipulación de Historial de Comandos (`bash_history` / `ConsoleHost_history.txt`)
+* **MITRE ATT&CK:** `T1070.003` (Indicator Removal: Clear Command History)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Scripts de limpieza de contenedores Docker durante construcción de imágenes.
+* **Lógica de investigación:** Busca `history -c`, `unset HISTFILE`, `HISTSIZE=0` o eliminación del archivo de historial de PowerShell.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(history\s+-c|unset\s+HISTFILE|HISTSIZE=0|rm\s+.*\.bash_history|Remove-Item.*ConsoleHost_history\.txt)/i
+| table([@timestamp, host.name, user.name, process.name, process.command_line])
+```
+
+### #058 — Timestomping (Alteración de Marcas de Tiempo de Archivos)
+* **MITRE ATT&CK:** `T1070.006` (Indicator Removal: Timestomp)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Herramientas de sincronización de archivos o restauración de backups (`robocopy`).
+* **Lógica de investigación:** Detecta el uso de `touch -r` / `touch -t` en Linux o modificación de `CreationTime` / `LastWriteTime` en PowerShell para camuflar binarios maliciosos.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(\.(CreationTime|LastWriteTime|LastAccessTime)\s*=|touch\s+(-t|-r|-d)\s+)/i
+| table([@timestamp, host.name, user.name, process.name, process.command_line])
+```
+
+### #059 — Uso de Flujos de Datos Alternativos NTFS (Alternate Data Streams - ADS)
+* **MITRE ATT&CK:** `T1564.004` (Hide Artifacts: NTFS File Attributes)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`, `file.path`
+* **Falsos positivos:** El navegador escribe automáticamente el flujo `Zone.Identifier` en archivos descargados.
+* **Lógica de investigación:** Excluyendo `:Zone.Identifier`, la creación o ejecución de flujos ocultos (`archivo.txt:payload.exe`) suele emplearse para ocultar código malicioso.
+```cql
+#event.module=endpoint
+| (process.command_line=/[a-zA-Z0-9_\-\.]+\.[a-zA-Z0-9]{2,4}:[a-zA-Z0-9_\-\.]+/ OR file.path=/[a-zA-Z0-9_\-\.]+\.[a-zA-Z0-9]{2,4}:[a-zA-Z0-9_\-\.]+/)
+| NOT (process.command_line=/:Zone\.Identifier/i OR file.path=/:Zone\.Identifier/i)
+| table([@timestamp, host.name, user.name, process.name, process.command_line, file.path])
+```
+
+### #060 — Ejecución de Binarios Renombrados (Masquerading de Procesos del Sistema)
+* **MITRE ATT&CK:** `T1036.003` (Masquerading: Rename System Utilities)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.pe.original_file_name`, `process.executable`
+* **Falsos positivos:** Instaladores que empaquetan utilidades renombradas temporalmente.
+* **Lógica de investigación:** Compara el nombre del proceso ejecutado (`process.name`) con el nombre original compilado en la cabecera PE (`process.pe.original_file_name`).
+```cql
+#event.module=endpoint event.category="process"
+| process.pe.original_file_name=/^(cmd\.exe|powershell\.exe|pwsh\.exe|rundll32\.exe|regsvr32\.exe|mshta\.exe|certutil\.exe)$/i
+| NOT process.name=/^(cmd\.exe|powershell\.exe|pwsh\.exe|rundll32\.exe|regsvr32\.exe|mshta\.exe|certutil\.exe)$/i
+| table([@timestamp, host.name, user.name, process.name, process.pe.original_file_name, process.executable, process.command_line])
+```
+
+### #061 — Procesos Críticos de Windows Ejecutándose desde Rutas No Estándar
+* **MITRE ATT&CK:** `T1036.005` (Masquerading: Match Legitimate Name or Location)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.executable`
+* **Falsos positivos:** Prácticamente nulos.
+* **Lógica de investigación:** Binarios como `svchost.exe`, `lsass.exe`, `csrss.exe` o `services.exe` únicamente deben ejecutarse desde `C:\Windows\System32\`.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^(svchost|lsass|csrss|services|smss|wininit|winlogon|spoolsv)\.exe$/i
+| NOT process.executable=/^C:\\Windows\\(System32|SysWOW64)\\/i
+| table([@timestamp, host.name, user.name, process.name, process.executable, process.command_line])
+```
+
+### #062 — Bypass de AMSI (Antimalware Scan Interface) en Memoria
+* **MITRE ATT&CK:** `T1562.001` (Impair Defenses: Disable or Modify Tools)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Pruebas de equipos de Red Team.
+* **Lógica de investigación:** Detecta cadenas características de parcheo en memoria de `amsi.dll` (`AmsiScanBuffer`, `amsiInitFailed`) en scripts PowerShell o .NET.
+```cql
+#event.module=endpoint
+| process.command_line=/(AmsiScanBuffer|amsiInitFailed|AmsiUtils|System\.Management\.Automation\.AmsiUtils)/i
+| table([@timestamp, host.name, user.name, process.name, process.command_line])
+```
+
+### #063 — Deshabilitación de Logs de Auditoría en Linux (`auditd` / `rsyslog`)
+* **MITRE ATT&CK:** `T1562.006` (Impair Defenses: Indicator Blocking)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Ventanas de mantenimiento planificadas en servidores Linux.
+* **Lógica de investigación:** Monitoriza la detención del demonio de auditoría del kernel o syslog.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(service\s+(auditd|rsyslog)\s+stop|systemctl\s+(stop|disable|mask)\s+(auditd|rsyslog|syslog)|auditctl\s+-e\s+0)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #064 — Uso de Proxy SOCKS o Redirección de Puertos Local (`netsh interface portproxy`)
+* **MITRE ATT&CK:** `T1090.001` (Proxy: Internal Proxy)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Configuraciones de red en entornos de desarrollo WSL2 o contenedores.
+* **Lógica de investigación:** Los atacantes utilizan `netsh interface portproxy add v4tov4` para pivotar tráfico hacia segmentos internos inaccesibles.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^netsh\.exe$/i
+| process.command_line=/interface\s+portproxy\s+add/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #065 — Ejecución Silenciosa mediante LOLBins de Compilación (`msbuild.exe`, `csc.exe`, `installutil.exe`)
+* **MITRE ATT&CK:** `T1127.001` (Trusted Developer Utilities Proxy Execution: MSBuild)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.parent.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Estaciones de trabajo de desarrolladores ejecutando Visual Studio o pipelines CI/CD.
+* **Lógica de investigación:** Fuera de equipos de desarrollo, el uso de `msbuild.exe` o `installutil.exe` para compilar/ejecutar proyectos XML/C# en carpetas de usuario indica evasión de AppLocker/WDAC.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^(msbuild|csc|vbc|installutil|regasm|regsvcs)\.exe$/i
+| NOT process.parent.name=/^(devenv|msbuild|rider64)\.exe$/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line])
+```
+
+---
+
+## 8. TA0006 - Credential Access
+
+### #066 — Acceso o Volcado de Memoria del Proceso LSASS (`lsass.exe`)
+* **MITRE ATT&CK:** `T1003.001` (OS Credential Dumping: LSASS Memory)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.target.name`, `process.command_line`
+* **Falsos positivos:** Agentes EDR/AV legítimos o herramientas de diagnóstico aprobadas durante incidentes de rendimiento.
+* **Lógica de investigación:** Detecta uso de `rundll32 comsvcs.dll MiniDump`, `procdump.exe -ma lsass`, `nanodump` o acceso directo a la memoria de `lsass.exe`.
+```cql
+#event.module=endpoint
+| (process.command_line=/(comsvcs\.dll.*MiniDump|procdump.*lsass|nanodump|sekurlsa::logonpasswords)/i)
+  OR (process.target.name=/^lsass\.exe$/i AND NOT process.executable=/^C:\\Program Files\\CrowdStrike\\/i)
+| table([@timestamp, host.name, user.name, process.name, process.target.name, process.command_line])
+```
+
+### #067 — Volcado de Colmenas de Registro SAM, SECURITY y SYSTEM (`reg save`)
+* **MITRE ATT&CK:** `T1003.002` (OS Credential Dumping: Security Account Manager)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Scripts de respaldo de configuración del sistema muy poco habituales.
+* **Lógica de investigación:** Detecta la exportación de las ramas `HKLM\SAM`, `HKLM\SECURITY` o `HKLM\SYSTEM` para extraer hashes locales offline.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^reg\.exe$/i
+| process.command_line=/save\s+.*(hklm\\sam|hklm\\security|hklm\\system)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #068 — Extracción de Base de Datos Active Directory (`ntds.dit` vía `ntdsutil` o `vssadmin`)
+* **MITRE ATT&CK:** `T1003.003` (OS Credential Dumping: NTDS)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Software de backup empresarial ejecutándose en Controladores de Dominio.
+* **Lógica de investigación:** Vigila el uso de `ntdsutil "ac i ntds" "ifm"` o la copia de `ntds.dit` desde instantáneas de volumen (`ShadowCopy`).
+```cql
+#event.module=endpoint
+| process.command_line=/(ntdsutil.*ifm|ntds\.dit|vssadmin.*create\s+shadow)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line])
+```
+
+### #069 — Detección de Ataque DCSync (`DS-Replication-Get-Changes-All`)
+* **MITRE ATT&CK:** `T1003.006` (OS Credential Dumping: DCSync)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `source.ip`, `event.code`, `message`
+* **Falsos positivos:** Servidores Azure AD Connect (Entra Connect) y Controladores de Dominio legítimos.
+* **Lógica de investigación:** Monitoriza el evento `4662` en Controladores de Dominio donde una cuenta que NO es un DC (`NOT user.name=/\$$/`) solicita los GUIDs de replicación de directorio (`1131f6aa-9c07-11d1-f79f-00c04fc2dcd2` o `1131f6ad-9c07-11d1-f79f-00c04fc2dcd2`).
+```cql
+#event.module=auth event.code="4662"
+| message=/(1131f6aa-9c07-11d1-f79f-00c04fc2dcd2|1131f6ad-9c07-11d1-f79f-00c04fc2dcd2)/i
+| NOT user.name=/\$$/
+| table([@timestamp, host.name, user.name, source.ip, message])
+```
+
+### #070 — Acceso a Archivos de Contraseñas y Sombras en Linux (`/etc/shadow`)
+* **MITRE ATT&CK:** `T1003.008` (OS Credential Dumping: /etc/passwd and /etc/shadow)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`, `file.path`
+* **Falsos positivos:** Herramientas legítimas de gestión de usuarios (`passwd`, `useradd`, `sshd`).
+* **Lógica de investigación:** Detecta lectura directa de `/etc/shadow` mediante utilidades estándar (`cat`, `grep`, `cp`, `tar`, `python`) por procesos no administrativos.
+```cql
+#event.module=endpoint
+| (process.command_line=/\/etc\/shadow/ OR file.path="/etc/shadow")
+| NOT process.name=/^(sshd|passwd|useradd|usermod|chpasswd|unix_chkpwd)$/
+| table([@timestamp, host.name, user.name, process.name, process.command_line, file.path])
+```
+
+### #071 — Búsqueda de Contraseñas en Texto Claro en Archivos o Registro (`findstr` / `Select-String`)
+* **MITRE ATT&CK:** `T1552.001` (Unsecured Credentials: Credentials In Files) / `T1552.002`
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Scripts de auditoría interna o desarrolladores buscando variables en código.
+* **Lógica de investigación:** Los atacantes ejecutan búsquedas masivas con `findstr`, `Select-String` o `reg query` buscando palabras clave como `password`, `passwd`, `secret`, `api_key` o `connectionstring`.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(findstr|Select-String|reg\s+query|grep\s+-rnw)/i
+| process.command_line=/(password|passwd|pwd|secret|api_key|connectionstring|vnc|putty)/i
+| table([@timestamp, host.name, user.name, process.name, process.command_line])
+```
+
+### #072 — Acceso a Bases de Datos de Credenciales de Navegadores (`Login Data` / `logins.json`)
+* **MITRE ATT&CK:** `T1555.003` (Credentials from Password Stores: Credentials from Web Browsers)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `file.path`
+* **Falsos positivos:** Software de migración de perfiles de usuario o herramientas de backup autorizadas.
+* **Lógica de investigación:** Cualquier proceso distinto al propio navegador (`chrome.exe`, `msedge.exe`, `firefox.exe`) accediendo a los archivos SQLite/JSON de contraseñas y cookies es altamente sospechoso de *Infostealer*.
+```cql
+#event.module=endpoint event.category="file"
+| file.path=/(\\Google\\Chrome\\User Data\\.*\\(Login Data|Cookies|Local State)|\\Microsoft\\Edge\\User Data\\.*\\(Login Data|Cookies)|\\Mozilla\\Firefox\\Profiles\\.*\\(logins\.json|key4\.db))/i
+| NOT process.name=/^(chrome|msedge|firefox|brave|opera)\.exe$/i
+| table([@timestamp, host.name, user.name, process.name, file.path])
+```
+
+### #073 — Extracción de Claves Privadas SSH o Credenciales Cloud (`~/.aws/credentials`, `~/.azure`)
+* **MITRE ATT&CK:** `T1552.004` (Private Keys) / `T1552.001`
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `file.path`, `process.command_line`
+* **Falsos positivos:** Herramientas CLI oficiales (`aws`, `az`, `gcloud`, `ssh`, `git`).
+* **Lógica de investigación:** Monitoriza acceso a carpetas sensibles de credenciales cloud y claves privadas por procesos no autorizados.
+```cql
+#event.module=endpoint
+| (file.path=/(\.aws\/credentials|\.azure\/accessTokens\.json|\.config\/gcloud\/credentials\.db|\.ssh\/id_rsa|\.ssh\/id_ed25519)/i
+   OR process.command_line=/(\.aws\/credentials|\.azure\/accessTokens|\.ssh\/id_rsa)/i)
+| NOT process.name=/^(ssh|ssh-agent|git|aws|az|gcloud)$/i
+| table([@timestamp, host.name, user.name, process.name, file.path, process.command_line])
+```
+
+### #074 — Uso de Utilidades de Extracción de Credenciales (`LaZagne`, `Mimikatz`, `Rubeus`, `SharpDPAPI`)
+* **MITRE ATT&CK:** `T1003` (OS Credential Dumping) / `T1555`
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Ejercicios de Red Team autorizados.
+* **Lógica de investigación:** Detecta cadenas y argumentos característicos de las principales herramientas ofensivas de robo de credenciales.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(mimikatz|lazagne|rubeus|sharpdpapi|safetykatz|secretsdump|kerberoast|asreproast)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line])
+```
+
+### #075 — Exportación de Certificados con Clave Privada (`certutil -exportPFX` / `Export-PfxCertificate`)
+* **MITRE ATT&CK:** `T1649` (Steal or Forge Authentication Certificates)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Administradores renovando certificados de servidores web.
+* **Lógica de investigación:** Los atacantes exportan certificados de usuario o máquina en formato `.pfx` para autenticarse sin contraseña ni MFA mediante PKINIT.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(certutil.*-exportPFX|Export-PfxCertificate|mimikatz.*crypto::certificates)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+---
+
+## 9. TA0007 - Discovery
+
+### #076 — Ráfaga de Comandos de Reconocimiento Interno tras Ejecución Inicial
+* **MITRE ATT&CK:** `T1082` (System Information Discovery) / `T1033` (System Owner/User Discovery) / `T1016`
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Scripts de inventario o inicio de sesión corporativos (GPO).
+* **Lógica de investigación:** Detecta un mismo host y usuario ejecutando 4 o más comandos distintos de enumeración (`whoami`, `systeminfo`, `ipconfig`, `netstat`, `nltest`, `quser`, `arp`) en una ventana breve.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^(whoami|systeminfo|ipconfig|hostname|netstat|nltest|quser|qwinsta|arp|route|tasklist)\.exe$/i
+| groupBy([host.name, user.name], function=([count(distinct=process.name, as=herramientas_unicas), count(as=total_ejecuciones), collect([process.command_line], limit=15)]))
+| herramientas_unicas >= 4
+| sort(herramientas_unicas, order=desc)
+```
+
+### #077 — Enumeración de Confianzas y Controladores de Dominio (`nltest` / `dsquery`)
+* **MITRE ATT&CK:** `T1482` (Domain Trust Discovery) / `T1018`
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Administradores de Active Directory resolviendo incidencias de replicación.
+* **Lógica de investigación:** Busca comandos `nltest /domain_trusts`, `nltest /dclist:` o consultas `dsquery` en equipos de usuario final.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^(nltest|dsquery|csvde|ldifde)\.exe$/i
+| process.command_line=/(\/domain_trusts|\/dclist:|\/all_trusts|computer|user|group)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #078 — Enumeración de Recursos Compartidos de Red (`net view` / `net share` / `SharpShares`)
+* **MITRE ATT&CK:** `T1135` (Network Share Discovery)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Scripts de mapeo de unidades de red durante el logon.
+* **Lógica de investigación:** Identifica comandos destinados a listar carpetas compartidas en el dominio para localizar información sensible o objetivos de ransomware.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(net(\.exe)?\s+(view|share)|Get-SmbShare|Invoke-ShareFinder|SharpShares|Snaffler)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #079 — Descubrimiento de Software de Seguridad / EDR Instalado
+* **MITRE ATT&CK:** `T1518.001` (Software Discovery: Security Software Discovery)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Herramientas de soporte técnico recopilando diagnósticos.
+* **Lógica de investigación:** Detecta consultas WMI (`AntiVirusProduct` en `root\SecurityCenter2`) o búsqueda de servicios EDR (`CSFalconService`, `Sense`, `Cylance`, `SentinelAgent`).
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(SecurityCenter2|AntiVirusProduct|CSFalcon|SentinelAgent|CbDefense|Cylance|Sophos|CarbonBlack)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #080 — Enumeración de Grupos y Cuentas de Dominio con `net group`
+* **MITRE ATT&CK:** `T1069.002` (Permission Groups Discovery: Domain Groups) / `T1087.002`
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Personal de Helpdesk verificando pertenencia a grupos.
+* **Lógica de investigación:** Vigila el uso de `net group "Domain Admins" /domain` o `net user /domain` desde estaciones estándar.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^(net|net1)\.exe$/i
+| process.command_line=/(user|group)\s+.*\/domain/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #081 — Enumeración de Entornos Cloud (AWS / Azure / GCP Metadata Service SSRF)
+* **MITRE ATT&CK:** `T1580` (Cloud Infrastructure Discovery) / `T1552.005` (Cloud Instance Metadata API)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `destination.ip`, `url.full`, `process.command_line`
+* **Falsos positivos:** Agentes cloud oficiales (`amazon-ssm-agent`, `waagent`) consultando metadatos de instancia.
+* **Lógica de investigación:** Detecta consultas hacia la IP de metadatos link-local `169.254.169.254` realizadas por procesos web o shells interactivas.
+```cql
+#event.module in ["endpoint", "network", "http"]
+| (destination.ip="169.254.169.254" OR process.command_line=/169\.254\.169\.254/)
+| NOT process.name=/^(amazon-ssm-agent|waagent|google_guest_agent|cloud-init)$/i
+| table([@timestamp, host.name, user.name, process.name, destination.ip, url.full, process.command_line])
+```
+
+### #082 — Enumeración de Archivos Sensibles en Discos Locales y Unidades de Red
+* **MITRE ATT&CK:** `T1083` (File and Directory Discovery)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Herramientas de indexación o backup.
+* **Lógica de investigación:** Busca comandos `dir /s`, `tree /f` o `Get-ChildItem -Recurse` buscando extensiones de documentos financieros o configuraciones (`.kdbx`, `.pfx`, `.pem`, `.rdp`, `.vmdk`).
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(dir\s+.*\/s|Get-ChildItem.*-Recurse)/i
+| process.command_line=/(\*\.kdbx|\*\.pfx|\*\.pem|\*\.rdp|\*\.ovpn|\*\.key|\*pass\*|\*secret\*)/i
+| table([@timestamp, host.name, user.name, process.command_line])
+```
+
+### #083 — Enumeración de Sesiones Activas en Equipos Remotos (`qwinsta` / `NetSessionEnum`)
+* **MITRE ATT&CK:** `T1049` (System Network Connections Discovery) / `T1033`
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Administradores de servidores Terminal Server / Citrix.
+* **Lógica de investigación:** Identifica búsqueda de sesiones de administradores conectados (`qwinsta /server:`, `Get-NetSession`, `PsLoggedon`) antes de realizar movimiento lateral.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(qwinsta\s+\/server:|quser\s+\/server:|PsLoggedon|Get-NetSession|Invoke-UserHunter)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+---
+
+## 10. TA0008 - Lateral Movement
+
+### #084 — Ejecución Remota mediante PsExec o Servicios Similares (`PSEXESVC`)
+* **MITRE ATT&CK:** `T1569.002` (System Services: Service Execution) / `T1021.002`
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`, `file.name`
+* **Falsos positivos:** Administradores de sistemas utilizando Sysinternals PsExec para mantenimiento.
+* **Lógica de investigación:** Detecta tanto el origen (`psexec.exe` ejecutando comandos remotos `\\`) como el destino (`PSEXESVC.exe` generando procesos hijos).
+```cql
+#event.module=endpoint
+| (process.name=/^psexec(64)?\.exe$/i AND process.command_line=/\\\\/)
+  OR (process.parent.name=/^PSEXESVC\.exe$/i)
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line])
+```
+
+### #085 — Movimiento Lateral mediante WinRM (`wsmprovhost.exe` / `Enter-PSSession` / `Invoke-Command`)
+* **MITRE ATT&CK:** `T1021.006` (Remote Services: Windows Remote Management)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.parent.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Orquestadores como Ansible, Terraform o scripts administrativos autorizados.
+* **Lógica de investigación:** En el host destino, las sesiones PowerShell Remoting generan procesos hijos bajo `wsmprovhost.exe`.
+```cql
+#event.module=endpoint event.category="process"
+| (process.parent.name=/^wsmprovhost\.exe$/i)
+  OR (process.command_line=/(Enter-PSSession|Invoke-Command\s+.*-ComputerName|winrs(\.exe)?\s+-r:)/i)
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line])
+```
+
+### #086 — Creación Remota de Tareas Programadas (`schtasks /create /s`)
+* **MITRE ATT&CK:** `T1053.005` (Scheduled Task) / `T1021`
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Herramientas de despliegue centralizado.
+* **Lógica de investigación:** El parámetro `/s <host_remoto>` en `schtasks.exe` es una técnica habitual de movimiento lateral sin agentes.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^schtasks\.exe$/i
+| process.command_line=/\/create/i AND process.command_line=/(\/s\s+|\/S\s+)/
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #087 — Uso de Pass-the-Hash / Overpass-the-Hash (Logon Tipo 9 `NewCredentials`)
+* **MITRE ATT&CK:** `T1550.002` (Use Alternate Authentication Material: Pass the Hash)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `source.ip`, `event.code`, `message`
+* **Falsos positivos:** Uso legítimo de `runas /netonly` por administradores.
+* **Lógica de investigación:** Monitoriza eventos de seguridad `4624` con `Logon Type: 9` y paquete de autenticación `Negotiate` / `seclogo`, característicos de `sekurlsa::pth`.
+```cql
+#event.module=auth event.code="4624"
+| message=/Logon Type:\s*9\b/ AND message=/Logon Process:\s*seclogo/i
+| table([@timestamp, host.name, user.name, source.ip, message])
+```
+
+### #088 — Salto Lateral de RDP Interno (Estación de Trabajo a Estación de Trabajo)
+* **MITRE ATT&CK:** `T1021.001` (Remote Services: Remote Desktop Protocol)
+* **Campos utilizados:** `#event.module`, `source.ip`, `destination.ip`, `destination.port`, `user.name`
+* **Falsos positivos:** Personal de soporte técnico conectado desde sus equipos administrativos.
+* **Lógica de investigación:** Identifica tráfico interno al puerto `3389` desde subredes de usuarios hacia múltiples equipos destino en poco tiempo.
+```cql
+#event.module=network destination.port=3389
+| cidr(source.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])
+| cidr(destination.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])
+| groupBy([source.ip], function=([count(distinct=destination.ip, as=destinos_rdp), count(as=conexiones), collect([destination.ip], limit=15)]))
+| destinos_rdp >= 4
+| sort(destinos_rdp, order=desc)
+```
+
+### #089 — Montaje de Recursos Administrativos Remotos (`net use \\host\C$` / `ADMIN$`)
+* **MITRE ATT&CK:** `T1021.002` (Remote Services: SMB/Windows Admin Shares)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Scripts de administración o despliegue de software aprobados.
+* **Lógica de investigación:** Detecta conexiones explícitas a recursos ocultos `C$`, `ADMIN$` o `IPC$` mediante CLI.
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^(net|net1)\.exe$/i
+| process.command_line=/use\s+\\\\[^\\]+\\(C\$|ADMIN\$|IPC\$)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #090 — Ejecución Remota mediante DCOM (`mmc.exe` / `rundll32.exe` con `-Embedding`)
+* **MITRE ATT&CK:** `T1021.003` (Remote Services: Distributed Component Object Model)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.parent.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Herramientas administrativas legítimas que utilizan MMC.
+* **Lógica de investigación:** Detecta procesos hijos sospechosos generados por `mmc.exe -Embedding`, `dllhost.exe /Processid:` o `scrcons.exe`.
+```cql
+#event.module=endpoint event.category="process"
+| process.parent.name=/^(mmc|dllhost|wmiprvse)\.exe$/i
+| process.parent.command_line=/(-Embedding|\/Processid:)/i
+| process.name=/^(cmd|powershell|pwsh|mshta|rundll32|regsvr32)\.exe$/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line])
+```
+
+### #091 — Pivoteo SSH Interno desde Servidores Bastión o Web hacia Red Interna
+* **MITRE ATT&CK:** `T1021.004` (Remote Services: SSH)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `source.ip`, `destination.ip`, `destination.port`
+* **Falsos positivos:** Jump hosts administrativos diseñados específicamente para ese fin.
+* **Lógica de investigación:** Identifica servidores que no son bastiones iniciando conexiones salientes SSH (`puerto 22`) hacia múltiples hosts internos.
+```cql
+#event.module=network destination.port=22
+| cidr(source.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])
+| cidr(destination.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])
+| groupBy([source.ip], function=([count(distinct=destination.ip, as=servidores_ssh), count(as=sesiones), collect([destination.ip], limit=15)]))
+| servidores_ssh >= 5
+| sort(servidores_ssh, order=desc)
+```
+
+---
+
+## 11. TA0009 - Collection & TA0010 - Exfiltration
+
+### #092 — Empaquetado Masivo de Datos Antes de Exfiltración (`7z` / `rar` / `tar` / `Compress-Archive`)
+* **MITRE ATT&CK:** `T1560.001` (Archive Collected Data: Archive via Utility)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Scripts de backup o usuarios comprimiendo carpetas de trabajo legítimas.
+* **Lógica de investigación:** Busca herramientas de compresión ejecutadas con protección por contraseña (`-p`, `-hp`) o volcando archivos en carpetas ocultas/temporales (`C:\ProgramData\`, `C:\Temp\`).
+```cql
+#event.module=endpoint event.category="process"
+| process.name=/^(7z|7za|rar|winrar|tar|makecab)\.exe$/i OR process.command_line=/Compress-Archive/i
+| process.command_line=/(-p|-hp|\\ProgramData\\|\\Temp\\|\\PerfLogs\\|\.7z|\.rar|\.zip)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #093 — Uso de Rclone o MegaSync para Exfiltración hacia Almacenamiento Cloud
+* **MITRE ATT&CK:** `T1567.002` (Exfiltration Over Web Service: Exfiltration to Cloud Storage)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`, `dns.question.name`
+* **Falsos positivos:** Departamentos de TI o medios que usen Rclone para respaldos aprobados.
+* **Lógica de investigación:** `rclone.exe` (frecuentemente renombrado por grupos de ransomware como `svchost.exe` o `updater.exe`) usa flags distintivos como `copy`, `sync`, `mega`, `s3`, `--transfers`.
+```cql
+(#event.module=endpoint AND (process.name=/rclone/i OR process.command_line=/(rclone|megacmd|megasync|\s+(copy|sync|move)\s+.*(mega:|s3:|gdrive:|dropbox:|onedrive:))/i))
+OR (#event.module=dns AND dns.question.name=/(mega\.nz|mega\.co\.nz|rclone\.org|files\.fm|anonfiles\.com|gofile\.io)/i)
+| table([@timestamp, #event.module, host.name, user.name, process.name, process.command_line, dns.question.name])
+```
+
+### #094 — Transferencia Saliente Anómala de Alto Volumen (Data Exfiltration Spike)
+* **MITRE ATT&CK:** `T1041` (Exfiltration Over C2 Channel) / `T1048`
+* **Campos utilizados:** `#event.module`, `source.ip`, `destination.ip`, `destination.port`, `network.bytes`
+* **Falsos positivos:** Subidas de copias de seguridad cloud, transferencias de vídeo o sincronización de OneDrive/SharePoint.
+* **Lógica de investigación:** Suma los bytes enviados (`network.bytes`) por par origen-destino externo y filtra transferencias superiores a `500 MB` (`524288000` bytes).
+```cql
+#event.module=network
+| cidr(source.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])
+| NOT cidr(destination.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])
+| groupBy([source.ip, destination.ip, destination.port], function=([sum(network.bytes, as=bytes_totales), count(as=flujos)]))
+| bytes_totales >= 524288000
+| eval(megabytes = round(bytes_totales / 1048576))
+| sort(megabytes, order=desc)
+```
+
+### #095 — Detección de Exfiltración por DNS Tunneling (Consultas Largas y Alta Entropía)
+* **MITRE ATT&CK:** `T1048.003` (Exfiltration Over Unencrypted Non-C2 Protocol: DNS)
+* **Campos utilizados:** `#event.module`, `host.name`, `source.ip`, `dns.question.name`, `dns.question.type`
+* **Falsos positivos:** Redes de distribución de contenido (CDN), servicios anti-spam (SPF/DKIM/DMARC) o telemetría de agentes EDR.
+* **Lógica de investigación:** Calcula la longitud del nombre de dominio consultado (`length(dns.question.name)`) y busca hosts generando múltiples consultas `TXT`, `NULL` o `CNAME` con subdominios mayores a 65 caracteres.
+```cql
+#event.module=dns
+| eval(longitud_query = length(dns.question.name))
+| longitud_query >= 65
+| groupBy([source.ip, dns.question.type], function=([count(distinct=dns.question.name, as=subdominios_unicos), count(as=total_queries), collect([dns.question.name], limit=5)]))
+| subdominios_unicos >= 20
+| sort(subdominios_unicos, order=desc)
+```
+
+### #096 — Exfiltración mediante ICMP Tunneling (Paquetes ICMP de Gran Tamaño)
+* **MITRE ATT&CK:** `T1048.003` (Exfiltration Over Alternative Protocol)
+* **Campos utilizados:** `#event.module`, `source.ip`, `destination.ip`, `network.transport`, `network.bytes`
+* **Falsos positivos:** Pruebas de MTU (`ping -l 1472`) realizadas por ingenieros de red.
+* **Lógica de investigación:** Un ping estándar de Windows/Linux ocupa entre 32 y 64 bytes. Un flujo sostenido de paquetes ICMP con payload superior a 500 bytes hacia Internet sugiere túnel ICMP (`ptunnel`, `icmpsh`).
+```cql
+#event.module=network network.transport="icmp"
+| NOT cidr(destination.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])
+| network.bytes > 500
+| groupBy([source.ip, destination.ip], function=([count(as=paquetes_grandes), sum(network.bytes, as=bytes_totales)]))
+| paquetes_grandes >= 50
+| sort(bytes_totales, order=desc)
+```
+
+### #097 — Descarga Masiva de Archivos desde SharePoint / OneDrive / Google Drive
+* **MITRE ATT&CK:** `T1213.002` (Data from Information Repositories: SharePoint)
+* **Campos utilizados:** `#event.module`, `user.name`, `source.ip`, `event.action`, `file.name`
+* **Falsos positivos:** Sincronización inicial del cliente de OneDrive en un equipo nuevo.
+* **Lógica de investigación:** Identifica usuarios descargando un volumen inusual de archivos (`FileDownloaded`, `FileSyncDownloadedFull`) desde repositorios cloud en una ventana de 1 hora.
+```cql
+#event.module in ["o365", "sharepoint", "onedrive", "gworkspace"]
+| event.action=/(FileDownloaded|FileSyncDownloadedFull|download)/i
+| groupBy([user.name, source.ip], function=([count(as=archivos_descargados), count(distinct=file.name, as=archivos_unicos)]))
+| archivos_descargados >= 100
+| sort(archivos_descargados, order=desc)
+```
+
+### #098 — Captura de Pantalla o Portapapeles mediante Scripts / Utilidades
+* **MITRE ATT&CK:** `T1113` (Screen Capture) / `T1115` (Clipboard Data)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Herramientas de soporte remoto o grabación de pantalla aprobadas.
+* **Lógica de investigación:** Detecta el uso de `psr.exe` (Problem Steps Recorder), `Get-Clipboard` o llamadas a `System.Drawing.Bitmap` / `CopyFromScreen` en PowerShell.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(CopyFromScreen|Get-Clipboard|psr\.exe.*\/start|screencapture\s+-x|import\s+-window\s+root)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line])
+```
+
+---
+
+## 12. TA0011 - Command and Control (C2)
+
+### #099 — Detección de Beaconing HTTP/HTTPS Periódico (Regularidad Temporal)
+* **MITRE ATT&CK:** `T1071.001` (Application Layer Protocol: Web Protocols)
+* **Campos utilizados:** `#event.module`, `source.ip`, `destination.ip`, `destination.domain`, `network.bytes`
+* **Falsos positivos:** Agentes de monitorización, clientes de correo, actualizaciones de antivirus o métricas de SaaS.
+* **Lógica de investigación:** Analiza conexiones salientes repetitivas (`>= 30` conexiones) hacia un mismo destino externo donde la varianza de bytes transferidos es mínima (payloads de *heartbeat* constantes).
+```cql
+#event.module in ["network", "proxy"]
+| cidr(source.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])
+| NOT cidr(destination.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])
+| groupBy([source.ip, destination.ip, destination.domain], function=([
+    count(as=conexiones),
+    avg(network.bytes, as=media_bytes),
+    stdDev(network.bytes, as=desviacion_bytes)
+  ]))
+| conexiones >= 30 AND desviacion_bytes < 150
+| sort(conexiones, order=desc)
+```
+
+### #100 — Conexiones Salientes Directas hacia IPs Públicas sin Resolución DNS Previa
+* **MITRE ATT&CK:** `T1071` (Application Layer Protocol) / `T1571` (Non-Standard Port)
+* **Campos utilizados:** `#event.module`, `host.name`, `process.name`, `destination.ip`, `destination.port`
+* **Falsos positivos:** Clientes VoIP/WebRTC, videojuegos, BitTorrent o conexiones VPN.
+* **Lógica de investigación:** Muchos implantes C2 (Cobalt Strike, Sliver, Brute Ratel) conectan directamente a direcciones IP hardcodeadas sin realizar consultas DNS.
+```cql
+#event.module=endpoint event.category="network"
+| NOT cidr(destination.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"])
+| process.name=/^(rundll32|regsvr32|mshta|powershell|pwsh|cmd|wscript|cscript|svchost)\.exe$/i
+| table([@timestamp, host.name, user.name, process.name, destination.ip, destination.port])
+```
+
+### #101 — Tráfico Saliente por Puertos No Estándar de Administración/C2 (4444, 1337, 8443, 9001)
+* **MITRE ATT&CK:** `T1571` (Non-Standard Port)
+* **Campos utilizados:** `#event.module`, `source.ip`, `destination.ip`, `destination.port`, `process.name`
+* **Falsos positivos:** Aplicaciones web internas publicadas en puertos alternativos (ej. `8443` para consolas de gestión).
+* **Lógica de investigación:** Filtra conexiones salientes hacia Internet en puertos por defecto de Metasploit (`4444`), Tor (`9001`, `9050`), Cobalt Strike o reverse shells comunes.
+```cql
+#event.module=network
+| NOT cidr(destination.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])
+| destination.port in [4444, 4445, 1337, 31337, 5555, 6666, 7777, 8888, 9001, 9050]
+| table([@timestamp, source.ip, destination.ip, destination.port, network.bytes])
+```
+
+### #102 — Detección de Uso de Navegador Tor o Nodos de Salida Tor
+* **MITRE ATT&CK:** `T1090.003` (Proxy: Multi-hop Proxy)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `dns.question.name`, `destination.port`
+* **Falsos positivos:** Analistas de ciberinteligencia autorizados.
+* **Lógica de investigación:** Detecta ejecución de `tor.exe` / `firefox.exe` desde carpeta Tor Browser, consultas DNS `.onion` o conexiones a puertos típicos de red Tor.
+```cql
+(#event.module=endpoint AND (process.name=/^tor\.exe$/i OR process.executable=/\\Tor Browser\\/i))
+OR (#event.module=dns AND dns.question.name=/\.onion$/i)
+| table([@timestamp, #event.module, host.name, user.name, process.name, process.executable, dns.question.name])
+```
+
+### #103 — Uso No Autorizado de Herramientas RMM (AnyDesk, TeamViewer, RustDesk, ScreenConnect)
+* **MITRE ATT&CK:** `T1219` (Remote Access Software)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `dns.question.name`
+* **Falsos positivos:** Herramienta RMM corporativa oficial (excluir la aprobada en la empresa).
+* **Lógica de investigación:** Los grupos de intrusión instalan herramientas RMM legítimas como canal C2 resiliente para evadir detecciones de malware tradicional.
+```cql
+(#event.module=endpoint AND process.name=/^(anydesk|teamviewer|rustdesk|screenconnect|splashtop|atera|meshagent|tacticalrmm)\.exe$/i)
+OR (#event.module=dns AND dns.question.name=/(anydesk\.com|teamviewer\.com|rustdesk\.com|screenconnect\.com|splashtop\.com|atera\.com)/i)
+| table([@timestamp, #event.module, host.name, user.name, process.name, dns.question.name])
+```
+
+### #104 — Tráfico HTTP/HTTPS con User-Agents Vacíos, Cortos o Malformados
+* **MITRE ATT&CK:** `T1071.001` (Web Protocols)
+* **Campos utilizados:** `#event.module`, `source.ip`, `destination.domain`, `url.full`, `user_agent.original`
+* **Falsos positivos:** Scripts internos de monitorización (`curl`, `Go-http-client`, `python-requests`) o actualizaciones de software.
+* **Lógica de investigación:** Muchos implantes C2 personalizados omiten la cabecera `User-Agent` o utilizan cadenas extremadamente cortas.
+```cql
+#event.module in ["proxy", "http"]
+| NOT cidr(destination.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])
+| eval(len_ua = length(user_agent.original))
+| len_ua < 10 OR user_agent.original="-"
+| groupBy([source.ip, destination.domain, user_agent.original], function=([count(as=peticiones)]))
+| sort(peticiones, order=desc)
+```
+
+### #105 — Comunicación C2 mediante Named Pipes Sospechosos (Cobalt Strike SMB Beacon)
+* **MITRE ATT&CK:** `T1570` (Lateral Tool Transfer) / `T1071`
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `file.name`, `event.action`
+* **Falsos positivos:** Pipes estándar de Windows (`\pipe\lsass`, `\pipe\srvsvc`, `\pipe\spoolss`) o aplicaciones como Chrome/SQL Server.
+* **Lógica de investigación:** Busca creación o conexión a tuberías con nombres por defecto de frameworks C2 (`msagent_`, `MSSE-`, `postex_`, `status_`, `mojo.5688`).
+```cql
+#event.module=endpoint
+| (file.name=/\\pipe\\(msagent_|MSSE-|postex_|status_|winsock_|ntsvcs_|scerpc_)/i
+   OR process.command_line=/\\\\\.\\pipe\\(msagent_|MSSE-|postex_|status_)/i)
+| table([@timestamp, host.name, user.name, process.name, file.name, process.command_line])
+```
+
+---
+
+## 13. TA0040 - Impact
+
+### #106 — Eliminación de Copias de Seguridad y Volume Shadow Copies (Pre-Ransomware)
+* **MITRE ATT&CK:** `T1490` (Inhibit System Recovery)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Prácticamente nulos en producción; comportamiento crítico de ransomware.
+* **Lógica de investigación:** Detecta comandos `vssadmin delete shadows`, `wmic shadowcopy delete`, `bcdedit /set {default} recoveryenabled no` o `wbadmin delete catalog`.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(vssadmin(\.exe)?\s+delete\s+shadows|wmic(\.exe)?\s+shadowcopy\s+delete|wbadmin(\.exe)?\s+delete\s+(catalog|systemstatebackup)|bcdedit(\.exe)?\s+\/set\s+.*(recoveryenabled\s+no|bootstatuspolicy\s+ignoreallfailures)|Get-WmiObject\s+Win32_ShadowCopy.*Delete)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.name, process.command_line])
+```
+
+### #107 — Detención Masiva de Servicios de Bases de Datos y Backup (`net stop` / `taskkill`)
+* **MITRE ATT&CK:** `T1489` (Service Stop)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Scripts de mantenimiento programado de bases de datos.
+* **Lógica de investigación:** Antes de cifrar archivos, el ransomware detiene servicios como SQL Server (`MSSQL`), Veeam, Exchange, Oracle o Backup Exec para liberar bloqueos de archivos.
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(net(\.exe)?\s+stop|sc(\.exe)?\s+stop|taskkill(\.exe)?\s+\/f\s+\/im)/i
+| process.command_line=/(sql|veeam|backup|exchange|msexchange|oracle|mysql|postgres|acrobat|outlook|vmware)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #108 — Ráfaga Masiva de Renombrado o Modificación de Archivos (Actividad de Cifrado)
+* **MITRE ATT&CK:** `T1486` (Data Encrypted for Impact)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `file.name`, `event.action`
+* **Falsos positivos:** Instaladores de software, descompresión de archivos grandes o sincronización masiva de OneDrive.
+* **Lógica de investigación:** Identifica un único proceso no estándar renombrando o sobrescribiendo cientos de archivos distintos en un intervalo corto.
+```cql
+#event.module=endpoint event.category="file"
+| event.action=/(rename|modify|write|create)/i
+| NOT process.name=/^(OneDrive|Code|devenv|msiexec|setup|7z|robocopy|svchost)\.exe$/i
+| groupBy([host.name, process.name], function=([count(distinct=file.name, as=archivos_unicos), count(as=operaciones), collect([file.name], limit=10)]))
+| archivos_unicos >= 150
+| sort(archivos_unicos, order=desc)
+```
+
+### #109 — Creación de Notas de Rescate (`README_FOR_DECRYPT.txt` / `HOW_TO_RECOVER`)
+* **MITRE ATT&CK:** `T1486` (Data Encrypted for Impact)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `file.name`, `file.path`
+* **Falsos positivos:** Nulos.
+* **Lógica de investigación:** Busca patrones de nombres de archivo universalmente utilizados en notas de rescate.
+```cql
+#event.module=endpoint event.category="file"
+| file.name=/(readme.*decrypt|how_to_recover|recover_files|restore_files|decrypt_instruction|ransom_note|your_files_are_encrypted)/i
+| table([@timestamp, host.name, user.name, process.name, file.name, file.path])
+```
+
+### #110 — Limpieza de Espacio Libre o Destrucción de Datos (`cipher /w` / `sdelete` / `dd`)
+* **MITRE ATT&CK:** `T1485` (Data Destruction)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Procesos de baja y saneamiento seguro de equipos por TI.
+* **Lógica de investigación:** Detecta ejecución de utilidades de borrado seguro (`sdelete.exe`, `cipher.exe /w:`, `shred`, `dd if=/dev/zero`).
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(cipher(\.exe)?\s+\/w:|sdelete(64)?(\.exe)?|shred\s+-|dd\s+if=\/dev\/(zero|urandom)\s+of=\/dev\/sd)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+### #111 — Eliminación de Instantáneas ZFS/LVM o Backups en Linux/ESXi
+* **MITRE ATT&CK:** `T1490` (Inhibit System Recovery)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Mantenimiento planificado de almacenamiento por administradores Linux/VMware.
+* **Lógica de investigación:** Grupos de ransomware dirigidos a hipervisores ESXi y servidores Linux destruyen snapshots LVM/ZFS y apagan máquinas virtuales (`esxcli vm process kill`).
+```cql
+#event.module=endpoint event.category="process"
+| process.command_line=/(lvremove\s+-f|zfs\s+destroy|esxcli\s+vm\s+process\s+kill|vim-cmd\s+vmsvc\/snapshot\.removeall)/i
+| table([@timestamp, host.name, user.name, process.parent.name, process.command_line])
+```
+
+---
+
+## 14. OPS - Salud del SIEM, Correlación y Triage SOC
+
+### #112 — Triage Priorizado de Alertas de Alta Severidad sin Resolver
+* **MITRE ATT&CK:** N/A (Operaciones SOC / Triage)
+* **Campos utilizados:** `#event.kind`, `event.severity`, `host.name`, `user.name`, `rule.name`, `threat.tactic.name`
+* **Falsos positivos:** N/A (Consulta operativa).
+* **Lógica de investigación:** Vista ejecutiva para la cola de analistas L1/L2 ordenada por severidad y marca temporal más reciente.
+```cql
+#event.kind="alert"
+| event.severity >= 70
+| table([@timestamp, event.severity, host.name, user.name, rule.name, threat.tactic.name, threat.technique.id])
+| sort([event.severity, @timestamp], order=desc)
+```
+
+### #113 — Detección de "Patient Zero" y Hosts con Múltiples Tácticas MITRE Encadenadas
+* **MITRE ATT&CK:** Multi-táctica (Kill Chain Correlation)
+* **Campos utilizados:** `#event.kind`, `host.name`, `threat.tactic.name`, `rule.name`
+* **Falsos positivos:** Equipos de laboratorio de análisis de malware o pruebas de Red Team.
+* **Lógica de investigación:** Prioriza inmediatamente aquellos endpoints que disparan alertas pertenecientes a 3 o más tácticas distintas de MITRE ATT&CK.
+```cql
+#event.kind="alert"
+| threat.tactic.name=*
+| groupBy([host.name], function=([
+    count(distinct=threat.tactic.name, as=tacticas_distintas),
+    count(as=total_alertas),
+    collect([threat.tactic.name, rule.name], limit=15),
+    min(@timestamp, as=primer_impacto)
+  ]))
+| tacticas_distintas >= 3
+| sort([tacticas_distintas, total_alertas], order=desc)
+```
+
+### #114 — Análisis de Ruido y Tuning de Reglas (Top Alertas por Volumen y Afectación)
+* **MITRE ATT&CK:** N/A (Detection Engineering)
+* **Campos utilizados:** `#event.kind`, `rule.name`, `event.severity`, `host.name`, `user.name`
+* **Falsos positivos:** N/A (Métrica de ingeniería).
+* **Lógica de investigación:** Identifica reglas ruidosas que generan cientos de alertas en pocos equipos para ajustar exclusiones o umbrales.
+```cql
+#event.kind="alert"
+| groupBy([rule.name, event.severity], function=([
+    count(as=total_alertas),
+    count(distinct=host.name, as=hosts_unicos),
+    count(distinct=user.name, as=usuarios_unicos)
+  ]))
+| sort(total_alertas, order=desc)
+```
+
+### #115 — Línea de Tiempo Forense Integral de un Host Comprometido
+* **MITRE ATT&CK:** N/A (Respuesta a Incidentes / DFIR)
+* **Campos utilizados:** `host.name`, `event.kind`, `#event.module`, `event.action`, `user.name`, `process.name`, `process.command_line`, `destination.ip`
+* **Falsos positivos:** N/A (Consulta de investigación).
+* **Lógica de investigación:** Reconstruye cronológicamente procesos, conexiones de red, cambios de registro y alertas en un host específico durante una ventana de incidente.
+```cql
+host.name="REEMPLAZAR-HOSTNAME"
+| event.kind in ["alert", "event"]
+| table([@timestamp, event.kind, #event.module, event.action, user.name, process.parent.name, process.name, process.command_line, destination.ip, destination.port])
+| sort(@timestamp, order=asc)
+```
+
+### #116 — Línea de Tiempo de Actividad de un Usuario Sospechoso (Endpoint + Cloud + Auth)
+* **MITRE ATT&CK:** N/A (Respuesta a Incidentes / DFIR)
+* **Campos utilizados:** `user.name`, `#event.module`, `host.name`, `source.ip`, `event.action`, `event.outcome`
+* **Falsos positivos:** N/A (Consulta de investigación).
+* **Lógica de investigación:** Consolida toda la actividad de identidad, sesiones remotas y procesos ejecutados por una cuenta comprometida.
+```cql
+user.name="reemplazar.usuario"
+| table([@timestamp, #event.module, event.kind, host.name, source.ip, source.geo.country_name, event.action, event.outcome, process.name, process.command_line])
+| sort(@timestamp, order=asc)
+```
+
+### #117 — Correlación de Alerta en Endpoint con Tráfico de Red Saliente Posterior
+* **MITRE ATT&CK:** N/A (Correlación SOC)
+* **Campos utilizados:** `#event.kind`, `#event.module`, `host.name`, `rule.name`, `destination.ip`, `destination.port`, `network.bytes`
+* **Falsos positivos:** Tráfico web legítimo paralelo del usuario mientras ocurre una alerta.
+* **Lógica de investigación:** Une mediante `selfJoin()` las alertas de un host con sus conexiones salientes hacia Internet para identificar posibles canales C2 o exfiltración derivada del incidente.
+```cql
+#event.kind="alert"
+| selfJoin(
+    field=host.name,
+    where=[#event.module="network", NOT cidr(destination.ip, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"])],
+    include=[destination.ip, destination.port, network.bytes]
+  )
+| table([@timestamp, host.name, rule.name, destination.ip, destination.port, network.bytes])
+```
+
+### #118 — Monitorización de Ingesta y Detección de Fuentes Silenciosas (Log Source Health)
+* **MITRE ATT&CK:** N/A (SIEM Operations)
+* **Campos utilizados:** `#Vendor`, `#event.module`, `@timestamp`
+* **Falsos positivos:** Fuentes de eventos esporádicos (ej. alertas de antivirus que solo envían cuando detectan algo).
+* **Lógica de investigación:** Muestra el volumen por hora y la última marca temporal recibida de cada conector para detectar caídas de ingesta de firewalls, proxies o identidad.
+```cql
+#Vendor=*
+| groupBy([#Vendor, #event.module], function=([count(as=eventos), max(@timestamp, as=ultimo_evento)]))
+| sort(ultimo_evento, order=asc)
+```
+
+### #119 — Auditoría de Errores de Parseo en Conectores de Terceros
+* **MITRE ATT&CK:** N/A (SIEM Engineering)
+* **Campos utilizados:** `#Vendor`, `#event.module`, `error.message`, `tags`
+* **Falsos positivos:** N/A (Diagnóstico técnico).
+* **Lógica de investigación:** Identifica logs que llegan al SIEM pero fallan al normalizarse al esquema CPS/ECS, evitando puntos ciegos en las reglas de detección.
+```cql
+#Vendor=*
+| error.message=* OR tags="logscale-parser-error"
+| groupBy([#Vendor, #event.module, error.message], function=count())
+| sort(_count, order=desc)
+```
+
+### #120 — Detección de Cuentas de Servicio Ejecutando Sesiones Interactivas o Navegadores
+* **MITRE ATT&CK:** `T1078.002` (Valid Accounts: Domain Accounts)
+* **Campos utilizados:** `#event.module`, `host.name`, `user.name`, `process.name`, `process.command_line`
+* **Falsos positivos:** Administradores iniciando sesión temporalmente con una cuenta de servicio durante instalaciones.
+* **Lógica de investigación:** Las cuentas de servicio (`svc_*`, `service_*`, `sql_*`) nunca deberían abrir navegadores web (`chrome.exe`, `msedge.exe`), `explorer.exe` o realizar navegación interactiva.
+```cql
+#event.module=endpoint event.category="process"
+| user.name=/^(svc[_-]|service[_-]|sa[_-])/i
+| process.name=/^(explorer|chrome|msedge|firefox|powershell_ise)\.exe$/i
+| table([@timestamp, host.name, user.name, process.name, process.command_line])
+```
+
+---
+
+## 🛠️ Guía Rápida de Integración para el Agente SOC
+
+* **Sustitución dinámica de variables:** En flujos automatizados (SOAR / Agentes LLM), reemplaza los placeholders `REEMPLAZAR-HOSTNAME` y `reemplazar.usuario` antes de invocar la API de búsqueda de Falcon LogScale (`/api/v1/repositories/{repo}/query`).
+* **Optimización de rendimiento:** Mantén siempre los filtros de índice (`#event.module`, `#event.kind`, `#Vendor`) en la **primera línea** de la consulta antes de aplicar expresiones regulares (`/.../i`) o funciones de agregación (`groupBy`, `selfJoin`).
+* **Listas de exclusión (`match()`):** Para entornos en producción, almacena IPs de escáneres autorizados, cuentas de servicio y servidores bastión en archivos CSV de *Lookup* dentro de Next-Gen SIEM y fíltralos mediante `| NOT match(file="allowlist_scanners.csv", field=source.ip)`.
