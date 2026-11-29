@@ -1,5 +1,22 @@
 Añadir las querys de hunting mas las querys del SOC para que tenga una base de busqueda en el diccionario de campos.
 
+prepararme una biblioteca avanzada de 100+ queries CQL para CrowdStrike Falcon Next-Gen SIEM, organizada por MITRE ATT&CK, categorías de ataque, campos utilizados, falsos positivos y lógica de investigación, en un archivo .md listo para incorporar a mi repositorio del agente SOC.
+Usa la informacion que encuentres por internet pero tambien la de falcom ng siem oficial:
+algunas webs utiles que tambien puedes usar:
+
+https://developer.crowdstrike.com/ngsiem/overview/
+https://developer.crowdstrike.com
+https://library.humio.com/falcon-logscale-collector/log-collector-config-examples-ngsiem-basic-windows.html
+https://www.crowdstrike.com/en-us/resources/tech-hub/ng-siem/
+https://www.crowdstrike.com/content/dam/crowdstrike/marketing/en-us/documents/pdfs/guides/ng-siem-guide.pdf
+https://www.crowdstrike.com/content/dam/crowdstrike/marketing/en-us/documents/pdfs/data-sheets/falcon-next-gen-siem-datasheet.pdf
+https://www.crowdstrike.com/es-es/resources/guides/complete-guide-to-next-gen-siem/
+
+busca en github algun repositorio que tenga querys utiles para anlisis de alerta como si fuera anlsitas de ciberseguridad.
+
+
+---------------------------------------------------------
+
 Alimentar al Agente con las querys de Caio y las del SOC.
 
 Mi recomendación: ahora toca probarlo con una alerta real
@@ -22,5 +39,6 @@ Yo priorizaría estas cinco capacidades:
 6. Biblioteca de queries de investigación para Falcon NG SIEM
 El bot debería disponer de una biblioteca de hunting patterns que pueda adaptar a cada alerta.
 
+---------------------------------------------------------
 
 Como hace Caio para que le pegue el analisis en el case history. para mi skill de Soc-XXX en devin.
