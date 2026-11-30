@@ -48,3 +48,12 @@ Como hace Caio para que le pegue el analisis en el case history. para mi skill d
 -----------------------------------------------------------
 
 Para tu agente IA-Zabiri, el siguiente paso sería tener un diccionario CQL real de campos y eventos de CrowdStrike, para que el agente no se limite a copiar estas consultas, sino que construya consultas compatibles con los campos que realmente existen en tu tenant.
+
+------------------------------
+
+Al final compara el prompt master/maestro con todos los d+ prompts.  Mi siguiente recomendación es revisar alert_triage_engine.md para asegurar que no contradiga las reglas globales de este prompt maestro.
+
+
+
+
+
