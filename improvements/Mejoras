@@ -1,4 +1,5 @@
 Añadir las querys de hunting mas las querys del SOC para que tenga una base de busqueda en el diccionario de campos.
+Ask burke y pazos querys
 Añadir toda la documentacion que tengamos de CAIO sobre alertas, el siem, TH, TM, CD..
 
 prepararme una biblioteca avanzada de 100+ queries CQL para CrowdStrike Falcon Next-Gen SIEM, organizada por MITRE ATT&CK, categorías de ataque, campos utilizados, falsos positivos y lógica de investigación, en un archivo .md listo para incorporar a mi repositorio del agente SOC.
