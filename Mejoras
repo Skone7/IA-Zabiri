@@ -1,4 +1,5 @@
 Añadir las querys de hunting mas las querys del SOC para que tenga una base de busqueda en el diccionario de campos.
+Añadir toda la documentacion que tengamos de CAIO sobre alertas, el siem, TH, TM, CD..
 
 prepararme una biblioteca avanzada de 100+ queries CQL para CrowdStrike Falcon Next-Gen SIEM, organizada por MITRE ATT&CK, categorías de ataque, campos utilizados, falsos positivos y lógica de investigación, en un archivo .md listo para incorporar a mi repositorio del agente SOC.
 Usa la informacion que encuentres por internet pero tambien la de falcom ng siem oficial:
@@ -42,3 +43,7 @@ El bot debería disponer de una biblioteca de hunting patterns que pueda adaptar
 ---------------------------------------------------------
 
 Como hace Caio para que le pegue el analisis en el case history. para mi skill de Soc-XXX en devin.
+
+-----------------------------------------------------------
+
+Para tu agente IA-Zabiri, el siguiente paso sería tener un diccionario CQL real de campos y eventos de CrowdStrike, para que el agente no se limite a copiar estas consultas, sino que construya consultas compatibles con los campos que realmente existen en tu tenant.
