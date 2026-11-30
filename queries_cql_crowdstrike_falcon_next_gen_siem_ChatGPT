@@ -1,0 +1,1217 @@
+# CrowdStrike Falcon Next-Gen SIEM — SOC Hunting Query Catalog
+
+> **Objetivo:** Catálogo de consultas de Threat Hunting e investigación de alertas para CrowdStrike Falcon Next-Gen SIEM (NG-SIEM), orientado a operaciones SOC, análisis de incidentes y automatización mediante agentes de IA.
+>
+> **Uso:** Consultas de referencia y plantillas que deben adaptarse y validarse en el entorno real.
+>
+> **Importante:** Los campos, los nombres de eventos y las funciones pueden variar según las fuentes de datos, los parsers y la versión de CQL.
+
+---
+
+# 1. Fundamentos de las consultas
+
+## 1.1. Estructura general
+
+Las consultas de hunting se construyen habitualmente a partir de:
+
+- Identificación del tipo de evento.
+- Filtrado por campos.
+- Búsqueda de patrones.
+- Agrupación y agregación.
+- Correlación de eventos.
+- Análisis temporal.
+- Pivoteo de indicadores.
+
+Ejemplo de estructura:
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/powershell/i
+```
+
+## 1.2. Campos habituales
+
+| Campo | Descripción |
+|---|---|
+| `#event_simpleName` | Nombre del evento |
+| `@timestamp` | Timestamp del evento |
+| `ComputerName` | Nombre del equipo |
+| `UserName` | Usuario asociado |
+| `FileName` | Nombre del fichero |
+| `CommandLine` | Línea de comandos |
+| `ParentBaseFileName` | Proceso padre |
+| `ContextBaseFileName` | Contexto de proceso |
+| `RemoteAddressIP4` | IP remota IPv4 |
+| `RemotePort` | Puerto remoto |
+| `LocalAddressIP4` | IP local |
+| `LocalPort` | Puerto local |
+| `DomainName` | Dominio consultado |
+| `TargetFileName` | Ruta del fichero objetivo |
+| `SHA256HashData` | Hash SHA-256 |
+| `ProcessId` | PID |
+| `ParentProcessId` | PID del proceso padre |
+
+> No todos los campos están disponibles en todos los eventos. Comprueba los campos reales del evento antes de utilizar una consulta.
+
+---
+
+# 2. EXECUTION — Ejecución sospechosa
+
+## 2.1. PowerShell
+
+### Q001 — Ejecución de PowerShell
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/powershell.exe|pwsh.exe/i
+```
+
+### Q002 — PowerShell con ejecución codificada
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/powershell.exe|pwsh.exe/i
+| CommandLine=/EncodedCommand|enc\s|FromBase64String/i
+```
+
+### Q003 — PowerShell con bypass de políticas
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/powershell.exe|pwsh.exe/i
+| CommandLine=/ExecutionPolicy\s+Bypass|ExecutionPolicy\s+Unrestricted/i
+```
+
+### Q004 — PowerShell oculto
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/powershell.exe|pwsh.exe/i
+| CommandLine=/-WindowStyle\s+Hidden|-w\s+hidden|WindowStyle\s+Hidden/i
+```
+
+### Q005 — PowerShell con descarga remota
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/powershell.exe|pwsh.exe/i
+| CommandLine=/DownloadString|DownloadFile|Invoke-WebRequest|Invoke-RestMethod/i
+```
+
+### Q006 — PowerShell con ejecución remota
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/powershell.exe|pwsh.exe/i
+| CommandLine=/Invoke-Command|Enter-PSSession|New-PSSession/i
+```
+
+### Q007 — PowerShell con reflexión o carga dinámica
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/powershell.exe|pwsh.exe/i
+| CommandLine=/Reflection|Assembly\.Load|LoadFrom/i
+```
+
+### Q008 — PowerShell con manipulación de AMSI
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/powershell.exe|pwsh.exe/i
+| CommandLine=/AmsiUtils|amsiInitFailed|AMSI/i
+```
+
+## 2.2. LOLBins
+
+### Q009 — Ejecución de rundll32
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=rundll32.exe
+```
+
+### Q010 — Rundll32 con URL o JavaScript
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=rundll32.exe
+| CommandLine=/http|javascript|vbscript/i
+```
+
+### Q011 — Ejecución de regsvr32
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=regsvr32.exe
+```
+
+### Q012 — Regsvr32 con URL
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=regsvr32.exe
+| CommandLine=/http|https/i
+```
+
+### Q013 — Ejecución de mshta
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=mshta.exe
+```
+
+### Q014 — Mshta con script remoto
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=mshta.exe
+| CommandLine=/http|https|javascript|vbscript/i
+```
+
+### Q015 — Ejecución de certutil
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=certutil.exe
+```
+
+### Q016 — Certutil utilizado para descargar o decodificar
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=certutil.exe
+| CommandLine=/urlcache|decode|encode|split/i
+```
+
+### Q017 — Ejecución de bitsadmin
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=bitsadmin.exe
+```
+
+### Q018 — Bitsadmin con descarga
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=bitsadmin.exe
+| CommandLine=/transfer|download/i
+```
+
+### Q019 — Ejecución de wscript o cscript
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/wscript.exe|cscript.exe/i
+```
+
+### Q020 — Scripts ejecutados desde directorios temporales
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/\.ps1|\.vbs|\.js|\.hta|\.bat|\.cmd/i
+| CommandLine=/Temp|AppData|Downloads/i
+```
+
+---
+
+# 3. PERSISTENCE — Persistencia
+
+## 3.1. Scheduled Tasks
+
+### Q021 — Creación de tareas programadas
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=schtasks.exe
+| CommandLine=/\/create/i
+```
+
+### Q022 — Tareas programadas con ejecución oculta
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=schtasks.exe
+| CommandLine=/\/create/i
+| CommandLine=/hidden|powershell|wscript|cscript/i
+```
+
+## 3.2. Servicios
+
+### Q023 — Creación de servicios
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=sc.exe
+| CommandLine=/create/i
+```
+
+### Q024 — Modificación de servicios
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=sc.exe
+| CommandLine=/config|failure/i
+```
+
+### Q025 — Instalación de servicios mediante PowerShell
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/powershell.exe|pwsh.exe/i
+| CommandLine=/New-Service|Set-Service/i
+```
+
+## 3.3. Registro
+
+### Q026 — Modificación de Run Keys
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/CurrentVersion\\Run|CurrentVersion\\RunOnce/i
+```
+
+### Q027 — Modificación de Winlogon
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/Winlogon|Shell|Userinit/i
+```
+
+### Q028 — Modificación de registro relacionada con servicios
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/SYSTEM\\CurrentControlSet\\Services/i
+```
+
+### Q029 — Persistencia mediante registro y script
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/CurrentVersion\\Run/i
+| CommandLine=/powershell|wscript|cscript|mshta/i
+```
+
+## 3.4. Otros mecanismos
+
+### Q030 — Ejecución sospechosa desde Startup
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/Startup/i
+```
+
+---
+
+# 4. CREDENTIAL ACCESS — Acceso a credenciales
+
+### Q031 — Acceso a LSASS
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/lsass/i
+```
+
+> Esta consulta es un indicador heurístico basado en texto. Para detectar acceso real a LSASS, utiliza telemetría específica de acceso a procesos, como `ProcessAccess` si está disponible.
+
+### Q032 — Herramientas relacionadas con dumping
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/mimikatz|procdump|nanodump|lazagne/i
+```
+
+### Q033 — Uso de ProcDump sobre LSASS
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/procdump.exe|procdump64.exe/i
+| CommandLine=/lsass/i
+```
+
+### Q034 — Ejecución de herramientas de credenciales
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/mimikatz|lazagne|pwdump|wce.exe/i
+```
+
+### Q035 — Comandos relacionados con SAM
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/reg\s+save.*SAM|reg\s+save.*SECURITY/i
+```
+
+### Q036 — Exportación del registro SECURITY
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/reg\s+save.*SECURITY/i
+```
+
+### Q037 — Exportación del registro SAM
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/reg\s+save.*SAM/i
+```
+
+### Q038 — Kerberos y extracción de tickets
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/kerberos|ticket|krbtgt|tgt/i
+```
+
+### Q039 — Uso sospechoso de herramientas de autenticación
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/rubeus.exe|klist.exe/i
+```
+
+### Q040 — Procesos sospechosos asociados a credenciales
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/cmd.exe|powershell.exe|pwsh.exe/i
+| CommandLine=/credential|password|token|lsass/i
+```
+
+---
+
+# 5. DISCOVERY — Descubrimiento
+
+### Q041 — Enumeración de usuarios
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/net\s+user|whoami|query\s+user/i
+```
+
+### Q042 — Enumeración de grupos
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/net\s+group|net\s+localgroup/i
+```
+
+### Q043 — Enumeración de privilegios
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/whoami\s+\/all|whoami\s+\/priv/i
+```
+
+### Q044 — Enumeración de equipos
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/net\s+view|hostname|systeminfo/i
+```
+
+### Q045 — Enumeración de red
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/ipconfig|arp\s+-a|route\s+print/i
+```
+
+### Q046 — Enumeración de conexiones
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/netstat|Get-NetTCPConnection/i
+```
+
+### Q047 — Enumeración de procesos
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/tasklist|Get-Process/i
+```
+
+### Q048 — Enumeración de software
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/wmic.*product|Get-WmiObject.*Win32_Product/i
+```
+
+### Q049 — Enumeración de Active Directory
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/dsquery|nltest|ldapsearch/i
+```
+
+### Q050 — Enumeración de shares
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/net\s+share|net\s+use/i
+```
+
+---
+
+# 6. NETWORK — Actividad de red
+
+### Q051 — Conexiones a puertos comunes de administración
+
+```cql
+#event_simpleName=NetworkConnectIP4
+| RemotePort=22 OR RemotePort=3389 OR RemotePort=445 OR RemotePort=5985 OR RemotePort=5986
+```
+
+> La sintaxis de condiciones OR y la disponibilidad de `RemotePort` deben validarse.
+
+### Q052 — Conexiones RDP
+
+```cql
+#event_simpleName=NetworkConnectIP4
+| RemotePort=3389
+```
+
+### Q053 — Conexiones SMB
+
+```cql
+#event_simpleName=NetworkConnectIP4
+| RemotePort=445
+```
+
+### Q054 — Conexiones SSH
+
+```cql
+#event_simpleName=NetworkConnectIP4
+| RemotePort=22
+```
+
+### Q055 — Conexiones WinRM
+
+```cql
+#event_simpleName=NetworkConnectIP4
+| RemotePort=5985 OR RemotePort=5986
+```
+
+### Q056 — Conexiones a puertos poco habituales
+
+```cql
+#event_simpleName=NetworkConnectIP4
+| RemotePort>1024
+```
+
+> Esta consulta es exploratoria. Los puertos superiores a 1024 son habituales y no implican actividad maliciosa.
+
+### Q057 — Conexiones iniciadas por PowerShell
+
+```cql
+#event_simpleName=NetworkConnectIP4
+| ContextBaseFileName=/powershell.exe|pwsh.exe/i
+```
+
+### Q058 — Conexiones iniciadas por procesos LOLBin
+
+```cql
+#event_simpleName=NetworkConnectIP4
+| ContextBaseFileName=/rundll32.exe|regsvr32.exe|mshta.exe|certutil.exe/i
+```
+
+### Q059 — Conexiones iniciadas por herramientas de scripting
+
+```cql
+#event_simpleName=NetworkConnectIP4
+| ContextBaseFileName=/wscript.exe|cscript.exe|python.exe|node.exe/i
+```
+
+### Q060 — Conexiones de procesos desde directorios temporales
+
+```cql
+#event_simpleName=NetworkConnectIP4
+| ContextBaseFileName=/Temp|AppData|Downloads/i
+```
+
+---
+
+# 7. DNS — Análisis DNS
+
+### Q061 — Consultas DNS
+
+```cql
+#event_simpleName=DnsRequest
+```
+
+### Q062 — DNS relacionado con dominios sospechosos
+
+```cql
+#event_simpleName=DnsRequest
+| DomainName=/pastebin|discord|telegram|duckdns|no-ip/i
+```
+
+> Los dominios de servicios legítimos pueden utilizarse en actividades maliciosas, pero también en aplicaciones legítimas.
+
+### Q063 — Dominios con patrones sospechosos
+
+```cql
+#event_simpleName=DnsRequest
+| DomainName=/[a-z0-9]{20,}/i
+```
+
+### Q064 — Dominios relacionados con Dynamic DNS
+
+```cql
+#event_simpleName=DnsRequest
+| DomainName=/duckdns|no-ip|dynu|dynamicdns/i
+```
+
+### Q065 — Dominios relacionados con túneles
+
+```cql
+#event_simpleName=DnsRequest
+| DomainName=/ngrok|cloudflare|tunnel|localtunnel/i
+```
+
+### Q066 — Dominios con posibles patrones de phishing
+
+```cql
+#event_simpleName=DnsRequest
+| DomainName=/login|verify|secure|account|update/i
+```
+
+### Q067 — Dominios con TLD poco habituales
+
+```cql
+#event_simpleName=DnsRequest
+| DomainName=/\.xyz|\.top|\.click|\.zip|\.mov/i
+```
+
+### Q068 — Dominios con apariencia de DGA
+
+```cql
+#event_simpleName=DnsRequest
+| DomainName=/^[a-z0-9]{12,}\./i
+```
+
+### Q069 — DNS generado desde PowerShell
+
+```cql
+#event_simpleName=DnsRequest
+| ContextBaseFileName=/powershell.exe|pwsh.exe/i
+```
+
+### Q070 — DNS generado desde LOLBins
+
+```cql
+#event_simpleName=DnsRequest
+| ContextBaseFileName=/rundll32.exe|regsvr32.exe|mshta.exe|certutil.exe/i
+```
+
+---
+
+# 8. IMPACT — Ransomware y destrucción
+
+### Q071 — Eliminación de shadow copies
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/vssadmin\s+delete\s+shadows/i
+```
+
+### Q072 — Modificación de shadow copies mediante WMIC
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/wmic.*shadowcopy.*delete/i
+```
+
+### Q073 — Eliminación de shadow copies mediante PowerShell
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/Get-WmiObject.*ShadowCopy|Win32_ShadowCopy/i
+| CommandLine=/Delete/i
+```
+
+### Q074 — Modificación de políticas de recuperación
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/bcdedit.*recoveryenabled.*no/i
+```
+
+### Q075 — Modificación de boot recovery
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/bcdedit.*bootstatuspolicy/i
+```
+
+### Q076 — Eliminación de backups
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/wbadmin\s+delete/i
+```
+
+### Q077 — Desactivación de servicios de backup
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/sc\s+stop/i
+| CommandLine=/backup|vss|sql|exchange/i
+```
+
+### Q078 — Eliminación de logs
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=wevtutil.exe
+| CommandLine=/cl|clear-log/i
+```
+
+### Q079 — Eliminación de logs mediante PowerShell
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/powershell.exe|pwsh.exe/i
+| CommandLine=/Clear-EventLog|Remove-EventLog/i
+```
+
+### Q080 — Operaciones destructivas
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/delete|remove|destroy|wipe/i
+| CommandLine=/backup|shadow|recovery|restore/i
+```
+
+---
+
+# 9. DEFENSE EVASION — Evasión
+
+### Q081 — Desactivación de antivirus
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/Set-MpPreference/i
+| CommandLine=/DisableRealtimeMonitoring/i
+```
+
+### Q082 — Modificación de Defender
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/Set-MpPreference|Add-MpPreference/i
+```
+
+### Q083 — Modificación de exclusiones
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/ExclusionPath|ExclusionProcess|ExclusionExtension/i
+```
+
+### Q084 — Modificación de Firewall
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/netsh.*firewall|Set-NetFirewallProfile/i
+```
+
+### Q085 — Desactivación de Firewall
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/Firewall.*Off|Enable.*False/i
+```
+
+### Q086 — Ejecución de herramientas de borrado
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/sdelete|cipher.exe/i
+```
+
+### Q087 — Uso de cipher para destrucción
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=cipher.exe
+| CommandLine=/\/w/i
+```
+
+### Q088 — Manipulación de logs
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/wevtutil.exe|eventvwr.exe/i
+```
+
+### Q089 — Ejecución desde rutas sospechosas
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/AppData|Temp|Public|Downloads/i
+```
+
+### Q090 — Ejecución con nombre de proceso sospechoso
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/svchost.*\.exe|lsass.*\.exe|explorer.*\.exe/i
+```
+
+> Esta consulta busca nombres que podrían ser imitaciones. No determina si el proceso es legítimo o malicioso.
+
+---
+
+# 10. DETECTION ANALYSIS — Investigación de detecciones
+
+### Q091 — Eventos de detección
+
+```cql
+#event_simpleName=DetectionSummaryEvent
+```
+
+### Q092 — Detecciones relacionadas con un equipo
+
+```cql
+#event_simpleName=DetectionSummaryEvent
+| ComputerName="HOSTNAME"
+```
+
+### Q093 — Detecciones relacionadas con un usuario
+
+```cql
+#event_simpleName=DetectionSummaryEvent
+| UserName="USERNAME"
+```
+
+### Q094 — Detecciones relacionadas con un proceso
+
+```cql
+#event_simpleName=DetectionSummaryEvent
+| FileName="PROCESS.exe"
+```
+
+### Q095 — Detecciones relacionadas con un hash
+
+```cql
+#event_simpleName=DetectionSummaryEvent
+| SHA256HashData="SHA256"
+```
+
+### Q096 — Detecciones relacionadas con una IP
+
+```cql
+#event_simpleName=DetectionSummaryEvent
+| RemoteAddressIP4="IP_ADDRESS"
+```
+
+### Q097 — Detecciones relacionadas con una línea de comandos
+
+```cql
+#event_simpleName=DetectionSummaryEvent
+| CommandLine=/PATTERN/i
+```
+
+### Q098 — Detecciones relacionadas con un proceso padre
+
+```cql
+#event_simpleName=DetectionSummaryEvent
+| ParentBaseFileName="PARENT.exe"
+```
+
+### Q099 — Detecciones relacionadas con un dominio
+
+```cql
+#event_simpleName=DetectionSummaryEvent
+| DomainName="DOMAIN"
+```
+
+### Q100 — Búsqueda general de detecciones por patrón
+
+```cql
+#event_simpleName=DetectionSummaryEvent
+| /PATTERN/i
+```
+
+> La disponibilidad de campos en DetectionSummaryEvent depende del esquema de tu tenant. Para pivoteo, puede ser necesario utilizar eventos subyacentes.
+
+---
+
+# 11. IOC HUNTING — Plantillas para indicadores
+
+## 11.1. Hunting por IP
+
+```cql
+#event_simpleName=NetworkConnectIP4
+| RemoteAddressIP4="IOC_IP"
+```
+
+## 11.2. Hunting por dominio
+
+```cql
+#event_simpleName=DnsRequest
+| DomainName="IOC_DOMAIN"
+```
+
+## 11.3. Hunting por SHA256
+
+```cql
+#event_simpleName=ProcessRollup2
+| SHA256HashData="IOC_SHA256"
+```
+
+## 11.4. Hunting por fichero
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName="IOC_FILENAME"
+```
+
+## 11.5. Hunting por línea de comandos
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/IOC_PATTERN/i
+```
+
+## 11.6. Hunting por usuario
+
+```cql
+#event_simpleName=ProcessRollup2
+| UserName="IOC_USERNAME"
+```
+
+## 11.7. Hunting por hostname
+
+```cql
+#event_simpleName=ProcessRollup2
+| ComputerName="IOC_HOSTNAME"
+```
+
+## 11.8. Hunting por proceso padre
+
+```cql
+#event_simpleName=ProcessRollup2
+| ParentBaseFileName="IOC_PARENT"
+```
+
+## 11.9. Hunting por combinación de indicadores
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName="IOC_FILENAME"
+| CommandLine=/IOC_PATTERN/i
+```
+
+## 11.10. Hunting por múltiples indicadores
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/IOC1|IOC2|IOC3/i
+```
+
+---
+
+# 12. BASELINE — Análisis de comportamiento
+
+> Las siguientes consultas son patrones exploratorios. Los ejemplos de agregación deben adaptarse a las funciones de agrupación y estadística que admita el CQL de tu entorno.
+
+## 12.1. Identificar procesos frecuentes
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=*
+```
+
+> Utiliza agrupación por `FileName` y conteo de eventos en el editor para identificar procesos frecuentes.
+
+## 12.2. Identificar comandos PowerShell
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/powershell.exe|pwsh.exe/i
+```
+
+> Agrupa por `CommandLine`, `ComputerName` y `UserName`.
+
+## 12.3. Identificar equipos con ejecución de LOLBins
+
+```cql
+#event_simpleName=ProcessRollup2
+| FileName=/rundll32.exe|regsvr32.exe|mshta.exe|certutil.exe/i
+```
+
+> Agrupa por `ComputerName` y `FileName`.
+
+## 12.4. Identificar usuarios con actividad sospechosa
+
+```cql
+#event_simpleName=ProcessRollup2
+| CommandLine=/powershell|mimikatz|procdump|rundll32/i
+```
+
+> Agrupa por `UserName`.
+
+## 12.5. Identificar conexiones por proceso
+
+```cql
+#event_simpleName=NetworkConnectIP4
+```
+
+> Agrupa por `ContextBaseFileName`, `RemoteAddressIP4` y `RemotePort`.
+
+## 12.6. Identificar destinos DNS frecuentes
+
+```cql
+#event_simpleName=DnsRequest
+```
+
+> Agrupa por `DomainName`.
+
+## 12.7. Identificar equipos con más detecciones
+
+```cql
+#event_simpleName=DetectionSummaryEvent
+```
+
+> Agrupa por `ComputerName`.
+
+## 12.8. Identificar usuarios con más detecciones
+
+```cql
+#event_simpleName=DetectionSummaryEvent
+```
+
+> Agrupa por `UserName`.
+
+## 12.9. Identificar conexiones a destinos poco frecuentes
+
+```cql
+#event_simpleName=NetworkConnectIP4
+```
+
+> Agrupa por `RemoteAddressIP4` y compara la frecuencia con el baseline de la organización.
+
+## 12.10. Identificar procesos poco frecuentes
+
+```cql
+#event_simpleName=ProcessRollup2
+```
+
+> Agrupa por `FileName` y compara los resultados con el baseline de ejecución de la organización.
+
+---
+
+# 13. PLAYBOOK DE INVESTIGACIÓN SOC
+
+## Fase 1 — Identificación
+
+Recopilar:
+
+- Hostname.
+- Usuario.
+- Timestamp.
+- Proceso.
+- Proceso padre.
+- CommandLine.
+- Hash.
+- IP.
+- Dominio.
+- Detection ID.
+- Severidad.
+- MITRE ATT&CK.
+
+## Fase 2 — Contextualización
+
+Analizar:
+
+- ¿Es un proceso legítimo?
+- ¿Está firmado?
+- ¿Qué ruta utiliza?
+- ¿El usuario es habitual?
+- ¿El proceso padre es legítimo?
+- ¿Es habitual en ese equipo?
+- ¿Se ejecuta en otros equipos?
+- ¿Se observa una actividad similar?
+- ¿Hay otros indicadores relacionados?
+
+## Fase 3 — Pivoteo
+
+Prioridad de pivoteo:
+
+1. Hostname.
+2. Usuario.
+3. Proceso.
+4. Parent process.
+5. CommandLine.
+6. SHA256.
+7. IP.
+8. Dominio.
+9. Timestamp.
+10. Detecciones relacionadas.
+
+## Fase 4 — Correlación
+
+Buscar:
+
+- Ejecución de procesos.
+- DNS.
+- Conexiones de red.
+- Persistencia.
+- Credential Access.
+- Discovery.
+- Defense Evasion.
+- Impact.
+- Otras detecciones.
+
+## Fase 5 — Clasificación
+
+Clasificar el resultado:
+
+- **True Positive:** actividad maliciosa confirmada.
+- **Benign True Positive:** comportamiento detectado correctamente pero legítimo.
+- **False Positive:** actividad no maliciosa que genera detección incorrecta.
+- **Suspicious / Undetermined:** sospechoso, pero sin evidencias suficientes.
+- **Informational:** actividad de interés sin indicios suficientes de amenaza.
+
+## Fase 6 — Respuesta
+
+Según el contexto y los procedimientos internos:
+
+- Aislar el endpoint.
+- Bloquear IOC.
+- Contener el usuario.
+- Revocar sesiones.
+- Investigar lateral movement.
+- Revisar persistencia.
+- Preservar evidencias.
+- Escalar.
+- Documentar.
+- Verificar remediación.
+
+---
+
+# 14. PLANTILLA DE INFORME DE INVESTIGACIÓN
+
+```markdown
+# SOC Investigation Report
+
+## 1. Summary
+- Detection:
+- Severity:
+- Date:
+- Analyst:
+- Status:
+
+## 2. Affected Assets
+- Hostname:
+- User:
+- IP:
+- Operating System:
+
+## 3. Initial Detection
+- Detection name:
+- Detection ID:
+- Timestamp:
+- Triggering event:
+
+## 4. Evidence
+- Process:
+- Parent process:
+- CommandLine:
+- File path:
+- SHA256:
+- Remote IP:
+- Domain:
+
+## 5. Investigation
+- Timeline:
+- Related events:
+- Correlated detections:
+- Additional indicators:
+
+## 6. MITRE ATT&CK
+- Tactic:
+- Technique:
+- Sub-technique:
+
+## 7. Assessment
+- Classification:
+- Confidence:
+- Impact:
+
+## 8. Actions
+- Containment:
+- Remediation:
+- Recommendations:
+
+## 9. Conclusion
+- Final assessment:
+- Next steps:
+```
+
+---
+
+# 15. REGLAS PARA UTILIZAR ESTE CATÁLOGO CON UN AGENTE DE IA
+
+1. No asumir que una consulta es válida sin comprobarla.
+2. No inventar campos.
+3. No inventar resultados.
+4. No afirmar que una consulta ha sido ejecutada si no se ha ejecutado.
+5. No confundir una coincidencia de texto con una actividad maliciosa confirmada.
+6. Verificar el timeframe.
+7. Verificar el contexto del equipo y del usuario.
+8. Utilizar varias fuentes de evidencias.
+9. Correlacionar eventos temporalmente.
+10. Priorizar evidencias directas frente a heurísticas.
+11. No concluir compromiso únicamente por la presencia de PowerShell, LOLBins o puertos habituales.
+12. Utilizar el catálogo como punto de partida y no como sustituto del análisis.
+13. Adaptar los filtros a la telemetría disponible.
+14. Identificar campos no disponibles antes de proponer una consulta.
+15. Registrar las consultas utilizadas y sus resultados cuando se genere un informe.
+
+---
+
+# 16. LIMITACIONES TÉCNICAS
+
+- El catálogo no constituye un diccionario oficial de CQL.
+- Los nombres de campos pueden variar según el esquema.
+- Los eventos pueden no estar disponibles en todas las licencias o fuentes.
+- Las consultas pueden requerir cambios en operadores y expresiones.
+- Las expresiones regex deben validarse en el editor.
+- La búsqueda de eventos no equivale a una correlación temporal.
+- La consulta de detecciones no garantiza la recuperación de todos los eventos subyacentes.
+- Las consultas basadas en `CommandLine` pueden generar falsos positivos y falsos negativos.
+- La detección de comportamiento requiere contexto.
+- La ausencia de resultados no demuestra ausencia de actividad maliciosa.
+
+---
+
+# 17. REFERENCIA DE CATEGORÍAS
+
+| Categoría | Queries |
+|---|---|
+| Execution | Q001-Q020 |
+| Persistence | Q021-Q030 |
+| Credential Access | Q031-Q040 |
+| Discovery | Q041-Q050 |
+| Network | Q051-Q060 |
+| DNS | Q061-Q070 |
+| Impact | Q071-Q080 |
+| Defense Evasion | Q081-Q090 |
+| Detection Analysis | Q091-Q100 |
+| IOC Hunting | Plantillas |
+| Baseline | Patrones exploratorios |
+
+---
+
+**Documento:** CrowdStrike Falcon Next-Gen SIEM — SOC Hunting Query Catalog
+
+**Uso recomendado:** Referencia para analistas SOC, agentes de IA, playbooks de investigación, automatizaciones y Threat Hunting.
+
+**Validación:** Las consultas deben verificarse en el entorno CrowdStrike Falcon NG-SIEM correspondiente antes de utilizarse en producción.
